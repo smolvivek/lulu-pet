@@ -37,6 +37,9 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # "-" = ad-hoc signature. Without it the .app has no sealed signature at all and macOS says "Lulu is damaged"
+          # on any downloaded copy. (A real Developer ID + notarisation would remove the warning entirely.)
+          APPLE_SIGNING_IDENTITY: '-'
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'Lulu ${{ github.ref_name }}'

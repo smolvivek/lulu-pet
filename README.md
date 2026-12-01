@@ -40,8 +40,10 @@ Download from **https://lulu-fm.vercel.app/desktop.html** (it picks the right fi
 **Mac**
 1. Download the `.dmg` (Apple Silicon for M1 and newer, Intel for older Macs) and open it.
 2. Drag **Lulu** into **Applications**.
-3. In Applications, **right-click Lulu, choose Open**, then **Open** again. This is needed once, because the app is not signed by Apple yet.
-4. If macOS says Lulu is "damaged", run `xattr -cr /Applications/Lulu.app` in Terminal, then open her again.
+3. Open Lulu. macOS will say it cannot verify the app, because it is not signed by Apple yet. This is expected, and it is needed only once:
+   - **macOS 15 and newer:** click **Done**, open **System Settings → Privacy & Security**, scroll down to the line about Lulu, click **Open Anyway**, then confirm.
+   - **Older macOS:** right-click Lulu in Applications, choose **Open**, then **Open** again.
+4. If it says Lulu is **"damaged"** instead, the download kept a quarantine flag. Open Terminal, run `xattr -cr /Applications/Lulu.app`, and open her again.
 5. She appears on your screen and a small cat icon appears in the menu bar. There is no Dock icon.
 
 **Windows**
