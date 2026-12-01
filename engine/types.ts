@@ -1,0 +1,64 @@
+// Lulu behaviour engine: shared types.
+// The engine is pure: it takes a snapshot of the world and returns what Lulu is doing.
+// All coordinates are logical pixels, y grows downward, and Lulu's position is her feet.
+
+export interface Vec { x: number; y: number }
+export interface Rect { x: number; y: number; w: number; h: number }
+export interface WinRect extends Rect { id: number }
+
+export interface World {
+  /** seconds, monotonically increasing */
+  t: number;
+  /** usable screen area (below the menu bar, above the Dock) */
+  screen: Rect;
+  /** visible window frames, front to back */
+  windows: WinRect[];
+  /** the window the user is working in, if known */
+  activeWindow: number | null;
+  /** zones she should never rest in (window buttons, caret, menu clock) */
+  noGo: Rect[];
+  cursor: Vec;
+  cursorIdleSec: number;
+  /** seconds with no input at all */
+  userIdleSec: number;
+  typing: boolean;
+  /** local hour 0-23 */
+  hour: number;
+  music: 'stopped' | 'playing';
+  /** world time of the last track change, or null */
+  trackChangedAt: number | null;
+  reduceMotion: boolean;
+  /** user toggled Presenting */
+  presenting: boolean;
+  fullscreenApp: boolean;
+}
+
+export interface Input {
+  click?: boolean;
+  pickUp?: boolean;
+  drop?: boolean;
+  ball?: Vec | null;
+}
+
+export type Pose =
+  | 'stand' | 'sit' | 'loaf' | 'lie' | 'sleep' | 'walk' | 'trot' | 'run'
+  | 'groom' | 'stretch' | 'yawn' | 'blink' | 'tail' | 'ear' | 'watch'
+  | 'crouch' | 'pounce' | 'jump' | 'fall' | 'land' | 'carried' | 'listen';
+
+export type Surface = number | 'floor';
+
+export interface Frame {
+  /** feet position */
+  pos: Vec;
+  facing: 1 | -1;
+  pose: Pose;
+  /** seconds spent in the current action, for picking animation frames */
+  poseTime: number;
+  /** name of the current action (finer than pose) */
+  action: string;
+  mood: 'gentle' | 'playful';
+  /** true for exactly one frame when she should meow */
+  meow: boolean;
+  visible: boolean;
+  standingOn: Surface | null;
+}

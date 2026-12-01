@@ -1,0 +1,71 @@
+import { Lulu } from '../engine/index.ts';
+import type { Frame, Input } from '../engine/types.ts';
+import { drawLulu } from './render.ts';
+import { makeFakeWorld } from './world-fake.ts';
+import { makeTauriWorld } from './world-tauri.ts';
+
+const canvas = document.getElementById('c') as HTMLCanvasElement;
+const ctx = canvas.getContext('2d')!;
+const isTauri = '__TAURI_INTERNALS__' in window;
+if (!isTauri) document.body.classList.add('harness');
+// Draw at the display's real pixel density so the sprites are crisp on Retina screens.
+const dpr = Math.min(2, window.devicePixelRatio || 1);
+function fit() {
+  canvas.width = Math.round(innerWidth * dpr); canvas.height = Math.round(innerHeight * dpr);
+  canvas.style.width = `${innerWidth}px`; canvas.style.height = `${innerHeight}px`;
+}
+addEventListener('resize', fit); fit();
+
+const lulu = new Lulu({ seed: Date.now() & 0xffff, spawnX: innerWidth * 0.3 });
+let last: Frame | null = null;
+const near = (x: number, y: number) => !!last && last.visible && Math.abs(x - last.pos.x) < 50 && y > last.pos.y - 80 && y < last.pos.y + 8;
+
+// Every src/audio/meow-*.{wav,ogg,mp3,m4a} is bundled; drop in more recordings and they just work.
+const meowUrls = Object.values(import.meta.glob('./audio/meow-*.{wav,ogg,mp3,m4a}', { eager: true, query: '?url', import: 'default' })) as string[];
+const MEOWS = meowUrls.map((u) => { const a = new Audio(u); a.preload = 'auto'; a.volume = 0.5; return a; });
+let lastMeow = -1;
+function meow() {
+  if (!MEOWS.length) return;
+  let i; do { i = Math.floor(Math.random() * MEOWS.length); } while (i === lastMeow && MEOWS.length > 1);
+  lastMeow = i;
+  const a = MEOWS[i]; a.currentTime = 0;
+  a.play().catch(() => { /* audio blocked */ });
+}
+
+let pending: Input = {};
+// A press only becomes a pick-up once the pointer has moved a few pixels, so a plain click never lifts her.
+let pressed: { x: number; y: number } | null = null;
+let dragging = false, justDragged = false;
+const DRAG_PX = 6;
+canvas.addEventListener('mousedown', (e) => { justDragged = false; if (near(e.clientX, e.clientY)) pressed = { x: e.clientX, y: e.clientY }; });
+addEventListener('mousemove', (e) => {
+  if (pressed && !dragging && Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) > DRAG_PX) { dragging = true; justDragged = true; pending.pickUp = true; }
+});
+function release() { if (dragging) pending.drop = true; dragging = false; pressed = null; }
+addEventListener('mouseup', release);
+addEventListener('blur', release);
+canvas.addEventListener('click', (e) => { if (!justDragged && near(e.clientX, e.clientY)) pending.click = true; });
+canvas.addEventListener('dblclick', (e) => { if (!justDragged) pending.ball = { x: e.clientX, y: 0 }; });
+
+const fake = isTauri ? null : makeFakeWorld(canvas);
+const tauri = isTauri ? await makeTauriWorld(canvas) : null;
+let prev = performance.now();
+// Frame pacing: full rate while she moves, a relaxed rate while she sits or sleeps (saves CPU/battery).
+const STILL = new Set(['sit', 'loaf', 'lie', 'sleep', 'groom', 'blink', 'ear', 'tail', 'yawn', 'watch', 'stand']);
+let interval = 1000 / 60;
+function frame(now: number) {
+  if (now - prev < interval - 2) { requestAnimationFrame(frame); return; }
+  const dt = Math.min(0.05, (now - prev) / 1000); prev = now;
+  const world = (fake ?? tauri!).world();
+  const f = lulu.step(world, pending, dt); pending = {}; last = f;
+  if (f.meow) meow();
+  interval = !f.visible ? 250 : f.pose === 'sleep' ? 1000 / 12 : STILL.has(f.pose) ? 1000 / 24 : 1000 / 60;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, innerWidth, innerHeight);
+  drawLulu(ctx, f, now / 1000);
+  if (location.hash === '#debug') { ctx.fillStyle = '#000'; ctx.font = '12px monospace'; ctx.fillText(`${f.pose} / ${f.action} / ${f.mood} on=${f.standingOn} music=${world.music}`, 10, 16); }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+// Keep catching mouse events while a press or drag is in progress, so the release is never lost.
+if (tauri) setInterval(() => tauri.poll((x, y) => pressed !== null || dragging || near(x, y)).catch(() => {}), 50);
