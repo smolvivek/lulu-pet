@@ -76,9 +76,11 @@ fn main() {
             let sep = PredefinedMenuItem::separator(app)?;
             let menu = Menu::with_items(app, &[&toggle_item, &login_item, &sep, &quit])?;
             let login_ref = login_item.clone();
-            TrayIconBuilder::new()
-                .icon(app.default_window_icon().unwrap().clone())
-                .menu(&menu)
+            // macOS: a cat-head silhouette that the menu bar tints for light/dark. Elsewhere: the app icon.
+            let silhouette = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
+            let builder = TrayIconBuilder::new().tooltip("Lulu").menu(&menu);
+            let builder = if cfg!(target_os = "macos") { builder.icon_templated(silhouette) } else { builder.icon(app.default_window_icon().unwrap().clone()) };
+            builder
                 .on_menu_event(move |app, ev| match ev.id().as_ref() {
                     "quit" => app.exit(0),
                     "toggle" => toggle(app),

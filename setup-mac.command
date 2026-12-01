@@ -27,10 +27,6 @@ fi
 
 echo "rustc: $(rustc --version)"; echo "cargo: $(cargo --version)"; echo "node:  $(node --version)"
 npm install
-if [ ! -f src-tauri/icons/icon.icns ]; then
-  [ -f src-tauri/icons/icon.png ] || node tools/make-icon.mjs
-  npx tauri icon src-tauri/icons/icon.png
-fi
 echo
 echo "Setup done. Quick check:  npm test"
 echo "Run Lulu on your desktop: npm run tauri dev   (first build takes several minutes)"

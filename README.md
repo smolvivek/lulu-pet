@@ -1,3 +1,5 @@
+<p align="center"><img src="src-tauri/icons/128x128@2x.png" alt="Lulu" width="128"></p>
+
 # Lulu — a desktop cat
 
 A small white cat with a striped tail who lives on the bottom edge of your screen (on top of the Dock). She sits, grooms, naps, wanders, notices when you play music, falls asleep when you leave, and meows if you click her. Pick her up and drop her, or double-click to throw her a ball. She never asks for anything.
@@ -14,7 +16,7 @@ She needs no special permissions.
 - `src/` canvas renderer + worlds. In a browser (`npm run dev`, open http://localhost:1420/#debug) it runs on a fake world: move the mouse, `m` toggles music, `h` toggles night, double-click throws a ball, drag her to pick her up.
 - `src-tauri/` Tauri 2 shell: transparent always-on-top click-through overlay, menu-bar icon.
 - `bash setup-mac.command` installs Xcode CLT, Rust, npm deps and icons; then `npm run tauri dev`.
-- Releases: push a tag like `v0.1.1`; `.github/workflows/release.yml` builds macOS (Apple Silicon + Intel) and Windows into a release.
+- Releases: push a tag like `v0.1.2`; `.github/workflows/release.yml` builds macOS (Apple Silicon + Intel) and Windows into a release.
 
 ## Status
 Done: behaviour engine with eased, natural movement; Gemini-drawn art for every pose (walk, sit, groom, loaf, sleep, crouch, pounce, jump, fall, land, carried, stretch, yawn, listen); real meows (drop more into `src/audio/meow-*.wav`); music detection (any app playing audio, macOS); perching on and following app windows (macOS); true idle/typing detection (macOS); fullscreen-app hiding; Ctrl+Option+L (Ctrl+Alt+L on Windows) hide/show; launch at login (menu-bar item); click-through; low CPU.
