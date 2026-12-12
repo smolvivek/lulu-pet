@@ -1,11 +1,12 @@
 mod sys;
+mod tv;
 
 #[cfg(target_os = "macos")]
 use tauri::ActivationPolicy;
 use tauri::{
-    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::TrayIconBuilder,
-    AppHandle, Manager,
+    AppHandle, Emitter, Manager,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -36,6 +37,18 @@ fn sys_info() -> String {
     String::new()
 }
 
+/// "See her at...": jump her day to a chosen time so anyone can watch each behaviour without waiting for the hour.
+/// (label, hours as a decimal, or "live" for the real clock)
+const TIMES: [(&str, &str); 7] = [
+    ("Right now (real clock)", "live"),
+    ("Dawn, 5:45", "5.75"),
+    ("Morning nap, 9:30", "9.5"),
+    ("Sunbeam afternoon, 1:25", "13.42"),
+    ("Golden hour, 4:50", "16.83"),
+    ("Evening zoomies, 7:00", "19"),
+    ("Night sleep, 10:30", "22.5"),
+];
+
 fn toggle(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         if w.is_visible().unwrap_or(true) {
@@ -48,7 +61,7 @@ fn toggle(app: &AppHandle) {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![audio_playing, sys_info])
+        .invoke_handler(tauri::generate_handler![audio_playing, sys_info, tv::tv_state, tv::tv_break])
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -74,8 +87,23 @@ fn main() {
             let login_item = CheckMenuItem::with_id(app, "login", "Launch at login", true, login_on, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Lulu", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&toggle_item, &login_item, &sep, &quit])?;
+            let time_items: Vec<CheckMenuItem<_>> = TIMES
+                .iter()
+                .map(|(label, value)| CheckMenuItem::with_id(app, format!("clock:{value}"), *label, true, *value == "live", None::<&str>))
+                .collect::<Result<_, _>>()?;
+            let time_refs: Vec<&dyn tauri::menu::IsMenuItem<_>> = time_items.iter().map(|i| i as &dyn tauri::menu::IsMenuItem<_>).collect();
+            let times_menu = Submenu::with_items(app, "See her at...", true, &time_refs)?;
+            let menu = Menu::with_items(app, &[&toggle_item, &times_menu, &login_item, &sep, &quit])?;
+            // Only when the TV dashboard is on this computer.
+            let buddy_item = CheckMenuItem::with_id(app, "tv_buddy", "Break buddy (suggest a break)", true, tv::buddy_on(app.handle()), None::<&str>)?;
+            if tv::available() {
+                let open = MenuItem::with_id(app, "tv_open", "Watch TV", true, None::<&str>)?;
+                let surf = MenuItem::with_id(app, "tv_surf", "Channel surf", true, None::<&str>)?;
+                menu.prepend_items(&[&open, &surf, &buddy_item, &PredefinedMenuItem::separator(app)?])?;
+            }
+            let buddy_ref = buddy_item.clone();
             let login_ref = login_item.clone();
+            let time_items_ref = time_items.clone();
             // macOS: a cat-head silhouette that the menu bar tints for light/dark. Elsewhere: the app icon.
             let silhouette = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
             let builder = TrayIconBuilder::new().tooltip("Lulu").menu(&menu);
@@ -84,6 +112,15 @@ fn main() {
                 .on_menu_event(move |app, ev| match ev.id().as_ref() {
                     "quit" => app.exit(0),
                     "toggle" => toggle(app),
+                    "tv_open" => tv::send("open"),
+                    "tv_surf" => tv::send("tune"),
+                    "tv_buddy" => tv::set_buddy(app, buddy_ref.is_checked().unwrap_or(false)),
+                    id if id.starts_with("clock:") => {
+                        for item in &time_items_ref {
+                            let _ = item.set_checked(item.id().as_ref() == id);
+                        }
+                        let _ = app.emit("lulu-clock", id.trim_start_matches("clock:"));
+                    }
                     "login" => {
                         let al = app.autolaunch();
                         let _ = if login_ref.is_checked().unwrap_or(false) { al.enable() } else { al.disable() };

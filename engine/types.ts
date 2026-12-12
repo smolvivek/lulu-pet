@@ -24,6 +24,8 @@ export interface World {
   typing: boolean;
   /** local hour 0-23 */
   hour: number;
+  /** local time as fractional hours (14.5 = 2:30 pm); falls back to `hour` when absent */
+  clock?: number;
   music: 'stopped' | 'playing';
   /** world time of the last track change, or null */
   trackChangedAt: number | null;
@@ -31,6 +33,10 @@ export interface World {
   /** user toggled Presenting */
   presenting: boolean;
   fullscreenApp: boolean;
+  /** something is playing on the TV dashboard (stream-manager) */
+  watchingTv?: boolean;
+  /** break buddy: the user has been working a long while and she has come to say so */
+  breakNudge?: boolean;
 }
 
 export interface Input {
@@ -61,4 +67,8 @@ export interface Frame {
   meow: boolean;
   visible: boolean;
   standingOn: Surface | null;
+  /** 0..1: how much of the afternoon sunbeam she is sitting in (drives the amber rim light) */
+  warm: number;
+  /** y of the surface below her, for her shadow (equals pos.y when she is standing) */
+  groundY: number;
 }

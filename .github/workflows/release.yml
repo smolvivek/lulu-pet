@@ -1,5 +1,5 @@
 name: release
-# Push a tag like v0.1.0 to build Lulu for macOS (Apple Silicon + Intel) and Windows and attach them to a GitHub release.
+# Push a tag like v0.1.0 to build Lulu for macOS (Apple Silicon + Intel) and Windows and attach them to a draft GitHub release.
 on:
   push:
     tags: ['v*']
@@ -18,7 +18,7 @@ jobs:
           - platform: macos-latest
             args: --target x86_64-apple-darwin
           - platform: windows-latest
-            args: --bundles msi   # the NSIS .exe bundler downloads a tool whose hash check fails intermittently
+            args: ''
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -37,13 +37,10 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # "-" = ad-hoc signature. Without it the .app has no sealed signature at all and macOS says "Lulu is damaged"
-          # on any downloaded copy. (A real Developer ID + notarisation would remove the warning entirely.)
-          APPLE_SIGNING_IDENTITY: '-'
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'Lulu ${{ github.ref_name }}'
           releaseBody: 'See the README for install steps (the apps are unsigned, so macOS and Windows will warn the first time).'
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}

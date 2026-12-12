@@ -1,5 +1,6 @@
 import type { Frame, Input, Pose, Surface, Vec, WinRect, World } from './types.ts';
 import { mulberry32 } from './rng.ts';
+import { beamXAt, schedule, sunbeam, zoomiesHour } from './clock.ts';
 
 const SPEED = { walk: 42, trot: 120, run: 280, zoom: 430, pounce: 380 };
 const GRAVITY = 1500;
@@ -50,7 +51,7 @@ const IDLE: IdleDef[] = [
 ];
 
 const INTERRUPTIBLE = new Set([
-  'sit', 'loaf', 'blink', 'tail', 'ear', 'groom', 'walk', 'trot', 'lie', 'listen', 'watch', 'stretch', 'yawn',
+  'sit', 'loaf', 'blink', 'tail', 'ear', 'groom', 'walk', 'trot', 'lie', 'listen', 'watch', 'stretch', 'yawn', 'tv', 'nudge',
 ]);
 
 export interface LuluOptions {
@@ -81,12 +82,21 @@ export class Lulu {
   private prevRects = new Map<number, { x: number; y: number }>();
   private prevMusic: 'stopped' | 'playing' = 'stopped';
   private prevTrack: number | null = null;
+  private prevTv = false;
+  private prevNudge = false;
   private nearT = 0;
   private ball: Vec | null = null;
   private lastT = 0;
   /** current ground speed (px/s, >=0) and the direction she is actually travelling */
   private v = 0;
   private vdir: 1 | -1 = 1;
+  /** the wind-down chain (groom, yawn, loaf, lie) has been played for the coming sleep window */
+  private settled = false;
+  /** she was lifted out of deep sleep: wake groggily once she is back on her feet */
+  private groggy = false;
+  private prevActive: number | null = null;
+  /** seconds the sunbeam has been away from where she is dozing */
+  private beamAwayT = 0;
 
   constructor(opts: LuluOptions = {}) {
     this.opts = opts;
@@ -107,6 +117,8 @@ export class Lulu {
 
     this.handleInput(input);
     this.watchMusic();
+    this.watchTv();
+    this.watchBreak();
 
     if (this.action.name === 'carried') {
       this.pos = { x: w.cursor.x, y: w.cursor.y + 62 }; // scruff of the neck at the cursor
@@ -121,7 +133,7 @@ export class Lulu {
     this.ride();
     this.airborne(dt);
     this.hopAwayCheck(dt);
-    this.sleepWake();
+    this.sleepCycle(dt);
     this.actionT += dt;
     this.runAction(dt);
     if (this.done || (!this.action.endless && this.actionT >= this.action.dur)) {
@@ -206,6 +218,7 @@ export class Lulu {
     if (input.ball !== undefined) this.ball = input.ball;
     // A press and release that land in the same frame are a tap, not a pick-up (else she would stay stuck to the cursor).
     if (input.pickUp && !input.drop) {
+      if (this.action.name === 'sleep') this.groggy = true;
       this.startNow({ name: 'carried', pose: 'carried', dur: Infinity, endless: true, system: true });
     } else if (input.drop && this.action.name === 'carried') {
       this.on = null;
@@ -215,8 +228,10 @@ export class Lulu {
     if (input.click && this.action.name !== 'carried') {
       this.meow = true;
       if (this.action.name === 'sleep') {
-        this.queue = [this.mk('stretch', 'stretch', 2.6), this.mk('yawn', 'yawn', 1.8)];
-        this.startNow(this.mk('ear', 'ear', 0.6, { system: true }));
+        this.meow = false; // she is asleep: no cheerful meow, only a grumpy wake-up
+        this.pokeAwake();
+      } else if (this.action.name === 'nap' || this.action.name === 'sunnap') {
+        this.wakeNap();
       } else if (INTERRUPTIBLE.has(this.action.name)) {
         this.startNow(this.mk('ear', 'ear', 0.7, { system: true }));
       }
@@ -229,7 +244,7 @@ export class Lulu {
 
   private watchMusic() {
     const w = this.w;
-    const asleep = this.action.name === 'sleep';
+    const asleep = this.action.name === 'sleep' || this.action.name === 'nap' || this.action.name === 'sunnap';
     if (!asleep && this.action.name !== 'carried') {
       if (this.prevMusic === 'stopped' && w.music === 'playing') {
         this.queue = [this.mk('listen', 'listen', 8 + this.rng() * 6)];
@@ -244,6 +259,34 @@ export class Lulu {
     }
     this.prevMusic = w.music;
     this.prevTrack = w.trackChangedAt;
+  }
+
+  // ---------------------------------------------------------------- TV
+
+  /** The TV came on: she turns round to watch. It went off: a stretch, show's over. */
+  private watchTv() {
+    const on = !!this.w.watchingTv;
+    if (on !== this.prevTv && INTERRUPTIBLE.has(this.action.name)) {
+      this.queue = on ? [this.mk('tv', 'watch', this.range(12, 20))] : [];
+      this.startNow(on ? this.mk('ear', 'ear', 1, { system: true }) : this.mk('stretch', 'stretch', 2.6, { system: true }));
+    }
+    this.prevTv = on;
+  }
+
+  /** Break buddy: trot over to the cursor, say so once, then wait there. A click is handled by the app. */
+  private watchBreak() {
+    const due = !!this.w.breakNudge;
+    if (due && !this.prevNudge) {
+      // Not while she is mid-air or being held; try again next frame.
+      if (this.action.name === 'sleep') return; // deep sleep ignores passive events; she comes when she wakes
+      if (!INTERRUPTIBLE.has(this.action.name) && this.action.name !== 'nap' && this.action.name !== 'sunnap') return;
+      const [lo, hi] = this.span();
+      const side = this.pos.x < this.w.cursor.x ? -1 : 1;
+      this.meow = true;
+      this.queue = [this.mk('nudge', 'sit', 6)];
+      this.startNow(this.mk('come', 'trot', 12, { speed: SPEED.trot, targetX: clamp(this.w.cursor.x + side * 60, lo, hi), system: true }));
+    }
+    this.prevNudge = due;
   }
 
   // ---------------------------------------------------------------- physics
@@ -302,7 +345,8 @@ export class Lulu {
     const w = this.w;
     const near = Math.hypot(w.cursor.x - this.pos.x, w.cursor.y - (this.pos.y - 30)) < 70;
     this.nearT = near && w.cursorIdleSec < 0.4 ? this.nearT + dt : 0;
-    if (this.nearT > 1.2 && INTERRUPTIBLE.has(this.action.name) && this.cdOk('hop') && this.on !== null) {
+    // While she is asking you to take a break she stays put, so you can click her.
+    if (!w.breakNudge && this.nearT > 1.2 && INTERRUPTIBLE.has(this.action.name) && this.cdOk('hop') && this.on !== null) {
       this.cd.hop = w.t + 8;
       this.nearT = 0;
       const [lo, hi] = this.roam();
@@ -314,11 +358,130 @@ export class Lulu {
     }
   }
 
-  private sleepWake() {
-    if (this.action.name === 'sleep' && this.w.userIdleSec < 2) {
-      this.queue = [this.mk('stretch', 'stretch', 2.6), this.mk('yawn', 'yawn', 1.8)];
-      this.done = true;
+  // ---------------------------------------------------------------- sleep and light
+
+  private clock(): number {
+    return (this.w.clock ?? this.w.hour) % 24;
+  }
+
+  private beam() {
+    return sunbeam(this.clock(), this.w.screen);
+  }
+
+  /** x of the sunbeam on the surface she is standing on, if she could walk there. */
+  private beamSpot(): number | null {
+    const b = this.beam();
+    if (!b.active || b.strength < 0.35 || this.on === null) return null;
+    const [rlo, rhi] = this.roam();
+    const x = beamXAt(b, this.pos.y, this.floorY());
+    return x >= rlo && x <= rhi ? x : null;
+  }
+
+  private inBeam(): boolean {
+    const spot = this.beamSpot();
+    const b = this.beam();
+    return spot !== null && Math.abs(this.pos.x - spot) < b.width * 0.45;
+  }
+
+  /** Per-frame sleep bookkeeping: schedule changes, who wakes whom. */
+  private sleepCycle(dt: number) {
+    const w = this.w;
+    const sched = schedule(this.clock());
+    if (!sched.inWindow && !sched.windDown) this.settled = false;
+    const act = this.action.name;
+
+    // A window opened while she was dozing lightly: she drifts into proper sleep.
+    if (sched.inWindow && (act === 'nap' || act === 'sunnap')) {
+      this.queue = [];
+      this.startNow({ name: 'sleep', pose: 'sleep', dur: Infinity, endless: true, system: true });
+      this.settled = true;
     }
+    // The window closed: she wakes of her own accord.
+    if (!sched.inWindow && act === 'sleep') {
+      this.queue = [this.mk('yawn', 'yawn', 1.8)];
+      this.startNow(this.mk('stretch', 'stretch', 2.6, { system: true }));
+    }
+
+    // Light nap: wakes at once for the cursor, the keyboard or a change of window.
+    const focusChanged = w.activeWindow !== this.prevActive;
+    this.prevActive = w.activeWindow;
+    if (act === 'nap') {
+      const close = Math.hypot(w.cursor.x - this.pos.x, w.cursor.y - (this.pos.y - 30)) < 80;
+      if (w.userIdleSec < 2 || w.typing || close || focusChanged) this.wakeNap();
+    }
+    // Sunbeam doze: content with typing nearby, but she gets up for the cursor, and when the light moves on.
+    if (act === 'sunnap') {
+      const close = Math.hypot(w.cursor.x - this.pos.x, w.cursor.y - (this.pos.y - 30)) < 80 && w.cursorIdleSec < 0.5;
+      const b = this.beam();
+      const spot = this.beamSpot();
+      const away = !b.active || spot === null || Math.abs(this.pos.x - spot) > b.width * 0.55;
+      this.beamAwayT = away ? this.beamAwayT + dt : 0;
+      if (close) this.wakeNap();
+      else if (this.beamAwayT > 25) {
+        this.beamAwayT = 0;
+        this.queue = [];
+        this.wakeNap();
+      }
+    }
+  }
+
+  /** ear twitch, stand, stretch. */
+  private wakeNap() {
+    this.queue = [this.mk('stand', 'stand', 0.7), this.mk('stretch', 'stretch', 2.6)];
+    this.startNow(this.mk('ear', 'ear', 0.7, { system: true }));
+  }
+
+  /** Woken from deep sleep by a click or a lift: groggy, a little annoyed, and soon back to sleep. */
+  private pokeAwake() {
+    this.groggy = false;
+    this.settled = true;
+    this.queue = [
+      this.mk('blink', 'blink', 1.4),
+      this.mk('yawn', 'yawn', 2),
+      this.mk('stretch', 'stretch', 2.6),
+      this.mk('tail', 'tail', 1.6),
+      this.mk('sit', 'sit', this.range(10, 15)),
+    ];
+    this.startNow(this.mk('ear', 'ear', 0.8, { system: true }));
+  }
+
+  /** Where she goes before a sleep: the sunbeam if there is one, else the nearer quiet end of her ledge. */
+  private restingSpot(): number | null {
+    const sun = this.beamSpot();
+    if (sun !== null) return sun;
+    const [rlo, rhi] = this.roam();
+    const x = this.pos.x - rlo < rhi - this.pos.x ? rlo : rhi;
+    return !this.inNoGo(x) && Math.abs(x - this.pos.x) > 80 ? x : null;
+  }
+
+  /** Wind-down before a window, and settling inside one. Returns null when it is not sleep time. */
+  private sleepy(): Action | null {
+    const sched = schedule(this.clock());
+    if (!sched.inWindow && !sched.windDown) return null;
+    const bed = (): Action[] => sched.inWindow
+      ? [{ name: 'sleep', pose: 'sleep', dur: Infinity, endless: true }]
+      : [];
+    if (this.settled) {
+      // Already played the routine (or just been poked awake): go straight back down.
+      if (sched.inWindow) {
+        this.queue = bed();
+        return this.mk('loaf', 'loaf', this.range(3, 5));
+      }
+      return null; // wound down, waiting for the window: ordinary quiet idling, see decide()
+    }
+    this.settled = true;
+    const spot = this.restingSpot();
+    this.queue = [
+      this.mk('groom', 'groom', this.range(4, 6)),
+      this.mk('yawn', 'yawn', 2),
+      this.mk('loaf', 'loaf', this.range(5, 8)),
+      this.mk('lie', 'lie', this.range(4, 6)),
+      ...bed(),
+    ];
+    if (spot !== null) {
+      return this.mk('settle', 'walk', 25, { speed: SPEED.walk, targetX: spot, system: true });
+    }
+    return this.queue.shift()!;
   }
 
   private cdOk(name: string) {
@@ -364,7 +527,28 @@ export class Lulu {
       meow: this.meow,
       visible: !this.hidden,
       standingOn: this.on,
+      warm: this.warmth(),
+      groundY: this.groundBelow(),
     };
+  }
+
+  private warmth(): number {
+    if (this.hidden || !this.inited) return 0;
+    const b = this.beam();
+    if (!b.active) return 0;
+    const d = Math.abs(this.pos.x - beamXAt(b, this.pos.y, this.floorY()));
+    return b.strength * Math.max(0, 1 - d / (b.width * 0.6));
+  }
+
+  /** y of whatever she would land on if she dropped now (her own y when she is standing). */
+  private groundBelow(): number {
+    if (this.on !== null) return this.pos.y;
+    if (this.action.jumpTo) return this.action.jumpTo.y;
+    let y = this.floorY();
+    for (const win of this.w.windows) {
+      if (this.perchable(win) && this.pos.x >= win.x + EDGE && this.pos.x <= win.x + win.w - EDGE && win.y >= this.pos.y - 1 && win.y < y) y = win.y;
+    }
+    return y;
   }
 
   private nextAction(): Action {
@@ -456,14 +640,45 @@ export class Lulu {
     const [lo, hi] = this.span();
     const [rlo, rhi] = this.roam();
 
-    // The user has gone away: curl up and sleep until they are back.
-    if (w.userIdleSec >= (night ? 60 : 120)) {
-      this.queue = [{ name: 'sleep', pose: 'sleep', dur: Infinity, endless: true }];
-      return this.mk('lie', 'lie', 3);
+    if (this.groggy) {
+      this.groggy = false;
+      this.pokeAwake();
+      return this.queue.shift()!;
     }
 
     const out = this.escapeNoGo();
     if (out) return out;
+
+    // Sleep time, or the ten minutes before it.
+    const sleepy = this.sleepy();
+    if (sleepy) return sleepy;
+    const windingDown = schedule(this.clock()).windDown;
+
+    // The user has gone away: a light nap (loaf or lie) until they are back.
+    if (w.userIdleSec >= (night ? 30 : 60)) {
+      this.queue = [{ name: 'nap', pose: this.rng() < 0.6 ? 'loaf' : 'lie', dur: Infinity, endless: true }];
+      return this.mk('yawn', 'yawn', 1.8);
+    }
+
+    if (w.breakNudge) return this.mk('nudge', 'sit', 6);
+
+    // Warmth: the sunbeam is on her ledge, so she goes and sits in it, grooms, and dozes.
+    const spot = this.beamSpot();
+    if (!windingDown && !still && spot !== null && !this.inBeam() && this.cdOk('warm')) {
+      this.cd.warm = now + 20;
+      this.queue = [
+        this.mk('sit', 'sit', 1.5),
+        this.mk('groom', 'groom', this.range(4, 6)),
+        this.mk('loaf', 'loaf', this.range(4, 6)),
+        { name: 'sunnap', pose: 'loaf', dur: Infinity, endless: true },
+      ];
+      return this.mk('seek', 'walk', 40, { speed: SPEED.walk * 1.2, targetX: spot });
+    }
+    if (!windingDown && spot !== null && this.inBeam() && !still && this.cdOk('sunbathe') && w.userIdleSec > 20) {
+      this.cd.sunbathe = now + 60;
+      this.queue = [this.mk('groom', 'groom', 4), { name: 'sunnap', pose: 'loaf', dur: Infinity, endless: true }];
+      return this.mk('loaf', 'loaf', 3);
+    }
 
     // Play: a tossed ball.
     if (this.ball && this.on === 'floor' && !still) {
@@ -474,7 +689,7 @@ export class Lulu {
     }
 
     // Play: the cursor has been idle for a while. Watch, crouch, pounce, pretend nothing happened.
-    if (!still && w.cursorIdleSec >= 25 && this.cdOk('pounce') && this.on !== null) {
+    if (!still && !windingDown && w.cursorIdleSec >= 25 && this.cdOk('pounce') && this.on !== null) {
       this.cd.pounce = now + 90;
       this.queue = [
         this.mk('crouch', 'crouch', 0.7, { mood: 'playful' }),
@@ -485,7 +700,7 @@ export class Lulu {
     }
 
     // Follow the user's working window, like a cat following you around the house.
-    if (!still && w.activeWindow !== null && w.activeWindow !== this.on && this.cdOk('follow') && this.rng() < 0.5) {
+    if (!still && !windingDown && w.activeWindow !== null && w.activeWindow !== this.on && this.cdOk('follow') && this.rng() < 0.5) {
       const win = w.windows.find((v) => v.id === w.activeWindow);
       if (win && this.perchable(win)) {
         this.cd.follow = now + 45;
@@ -507,7 +722,7 @@ export class Lulu {
     }
 
     // Rare: zoomies. Short bursts with a stop-and-stare between, never wall to wall.
-    if (!still && this.on !== null && rhi - rlo > 400 && this.cdOk('zoom') && this.rng() < (night ? 0.09 : 0.03)) {
+    if (!still && !windingDown && zoomiesHour(this.clock()) && this.on !== null && rhi - rlo > 400 && this.cdOk('zoom') && this.rng() < 0.05) {
       this.cd.zoom = now + 180;
       const dir1 = this.pos.x - rlo > rhi - this.pos.x ? -1 : 1;
       const t1 = clamp(this.pos.x + dir1 * this.range(280, 520), rlo, rhi);
@@ -521,6 +736,11 @@ export class Lulu {
       return this.mk('zoom', 'run', 10, { speed: SPEED.zoom * 0.8, targetX: t1, mood: 'playful' });
     }
 
+    // Movie night: mostly sits and watches along.
+    if (w.watchingTv && !w.typing && this.rng() < 0.7) {
+      return this.mk('tv', this.rng() < 0.7 ? 'watch' : 'loaf', this.range(12, 20));
+    }
+
     // Listening, not dancing: stillness with ears turned.
     if (w.music === 'playing' && !w.typing && !w.reduceMotion && this.rng() < 0.45) {
       return this.mk('listen', 'listen', this.range(8, 14));
@@ -528,7 +748,7 @@ export class Lulu {
 
     // Ordinary idling.
     const pool = IDLE.filter(
-      (d) => d.name !== this.lastIdle && (this.cd[d.name] ?? 0) <= now && (!still || d.still),
+      (d) => d.name !== this.lastIdle && (this.cd[d.name] ?? 0) <= now && (!(still || windingDown) || d.still),
     ).map((d) => ({ d, w: d.w * (night && (d.name === 'lie' || d.name === 'loaf') ? 2 : 1) }));
     const pick = this.pickWeighted(pool).d;
     this.lastIdle = pick.name;

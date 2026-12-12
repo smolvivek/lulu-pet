@@ -1,11 +1,21 @@
 import { getCurrentWindow, cursorPosition } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import type { World, WinRect } from '../engine/types.ts';
 import { parseSys, windowBits } from './sysinfo.ts';
+import { freshBreak, tickBreak } from './breaks.ts';
 
 // The real world: a full-area transparent overlay. The cursor is polled globally; music, input idle time,
 // typing and the window list come from small macOS snapshots (see src-tauri/src/sys.rs). On other
 // platforms those snapshots are empty and she simply behaves without them.
+// "See her at..." in the tray menu starts her day from a chosen time; the clock then runs on from there.
+let preview: { from: number; at: number } | null = null;
+const localClock = () => {
+  if (preview) return (preview.from + (performance.now() - preview.at) / 3.6e6) % 24;
+  const d = new Date(); return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
+};
+listen<string>('lulu-clock', (e) => { preview = e.payload === 'live' ? null : { from: Number(e.payload), at: performance.now() }; }).catch(() => {});
+
 export async function makeTauriWorld(canvas: HTMLCanvasElement) {
   const win = getCurrentWindow();
   const s = { cursor: { x: 0, y: 0 }, last: { x: -1, y: -1 }, lastMove: performance.now() / 1000 };
@@ -48,7 +58,27 @@ export async function makeTauriWorld(canvas: HTMLCanvasElement) {
     } catch { /* keep the previous snapshot */ }
   }, 3000);
 
+  // The TV dashboard (see src-tauri/src/tv.rs): is something playing, and is break buddy switched on?
+  const tv = { buddy: false, watching: false, break: freshBreak(), at: performance.now() / 1000 };
+  setInterval(async () => {
+    try {
+      Object.assign(tv, await invoke<{ buddy: boolean; watching: boolean }>('tv_state'));
+    } catch { /* command unavailable */ }
+    const t = performance.now() / 1000;
+    const fresh = sys.idle !== null && t - sys.idleAt < 8;
+    const idleSec = fresh ? sys.idle! + (t - sys.idleAt) : t - s.lastMove;
+    // A long gap between ticks means the computer was asleep: that was a break.
+    const dt = t - tv.at; tv.at = t;
+    tv.break = dt > 60 ? freshBreak() : tickBreak(tv.break, { dt, idleSec, enabled: tv.buddy, watchingTv: tv.watching });
+  }, 5000);
+
   return {
+    /** She was clicked: if she was asking for a break, put the TV on. */
+    clicked() {
+      if (tv.break.nudging === null) return;
+      tv.break = freshBreak();
+      invoke('tv_break').catch(() => {});
+    },
     async poll(hit: (x: number, y: number) => boolean) {
       if (busy) return; busy = true;
       try {
@@ -70,9 +100,10 @@ export async function makeTauriWorld(canvas: HTMLCanvasElement) {
       return {
         t, screen: { x: 0, y: 0, w: innerWidth, h: innerHeight }, windows: sys.windows, activeWindow: sys.active, noGo: [],
         cursor: s.cursor, cursorIdleSec: cursorIdle, userIdleSec: userIdle, typing: fresh && sys.key < 2.5, // key pressed within the last ~3 s snapshot
-        hour: new Date().getHours(),
+        hour: Math.floor(localClock()), clock: localClock(),
         music: music.state, trackChangedAt: 0, reduceMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
         presenting: false, fullscreenApp: sys.fullscreen,
+        watchingTv: tv.watching, breakNudge: tv.break.nudging !== null,
       } as World;
     },
   };

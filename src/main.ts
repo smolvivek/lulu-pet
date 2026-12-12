@@ -1,6 +1,7 @@
 import { Lulu } from '../engine/index.ts';
 import type { Frame, Input } from '../engine/types.ts';
 import { drawLulu } from './render.ts';
+import { drawSunbeam } from './atmosphere.ts';
 import { makeFakeWorld } from './world-fake.ts';
 import { makeTauriWorld } from './world-tauri.ts';
 
@@ -44,7 +45,7 @@ addEventListener('mousemove', (e) => {
 function release() { if (dragging) pending.drop = true; dragging = false; pressed = null; }
 addEventListener('mouseup', release);
 addEventListener('blur', release);
-canvas.addEventListener('click', (e) => { if (!justDragged && near(e.clientX, e.clientY)) pending.click = true; });
+canvas.addEventListener('click', (e) => { if (!justDragged && near(e.clientX, e.clientY)) { pending.click = true; tauri?.clicked(); } });
 canvas.addEventListener('dblclick', (e) => { if (!justDragged) pending.ball = { x: e.clientX, y: 0 }; });
 
 const fake = isTauri ? null : makeFakeWorld(canvas);
@@ -52,6 +53,8 @@ const tauri = isTauri ? await makeTauriWorld(canvas) : null;
 let prev = performance.now();
 // Frame pacing: full rate while she moves, a relaxed rate while she sits or sleeps (saves CPU/battery).
 const STILL = new Set(['sit', 'loaf', 'lie', 'sleep', 'groom', 'blink', 'ear', 'tail', 'yawn', 'watch', 'stand']);
+// Settled poses need only 14 fps (breathing and the drifting light are slow); anything with motion gets the full 60.
+const SETTLED = new Set(['sleep', 'loaf', 'lie', 'sit']);
 let interval = 1000 / 60;
 function frame(now: number) {
   if (now - prev < interval - 2) { requestAnimationFrame(frame); return; }
@@ -59,11 +62,13 @@ function frame(now: number) {
   const world = (fake ?? tauri!).world();
   const f = lulu.step(world, pending, dt); pending = {}; last = f;
   if (f.meow) meow();
-  interval = !f.visible ? 250 : f.pose === 'sleep' ? 1000 / 12 : STILL.has(f.pose) ? 1000 / 24 : 1000 / 60;
+  interval = !f.visible ? 250 : SETTLED.has(f.pose) ? 1000 / 14 : STILL.has(f.pose) ? 1000 / 24 : 1000 / 60;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, innerWidth, innerHeight);
-  drawLulu(ctx, f, now / 1000);
-  if (location.hash === '#debug') { ctx.fillStyle = '#000'; ctx.font = '12px monospace'; ctx.fillText(`${f.pose} / ${f.action} / ${f.mood} on=${f.standingOn} music=${world.music}`, 10, 16); }
+  const clock = world.clock ?? world.hour;
+  drawSunbeam(ctx, clock, world.screen, f);
+  drawLulu(ctx, f, now / 1000, clock);
+  if (location.hash === '#debug') { ctx.fillStyle = '#000'; ctx.font = '12px monospace'; ctx.fillText(`${f.pose} / ${f.action} / ${f.mood} on=${f.standingOn} music=${world.music} tv=${!!world.watchingTv} break=${!!world.breakNudge}`, 10, 16); }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
