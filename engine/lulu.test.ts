@@ -222,3 +222,158 @@ test('warmth seeking: she walks into the sunbeam and dozes there', () => {
   assert.ok(end.warm > 0.5, `warm ${end.warm}`);
   assert.equal(end.action, 'sunnap');
 });
+
+// ---------------------------------------------------------------- v2: ledges, cursor, company
+
+const win = (id: number, x: number, y: number, w: number) => ({ id, x, y, w, h: 400 });
+const onWin = (seed: number, ws: ReturnType<typeof win>[], o: Partial<World> = {}) => {
+  const l = new Lulu({ seed, spawnX: 300 });
+  run(l, 4, () => ({ windows: ws, activeWindow: ws[0]!.id, hour: 12.5, clock: 12.5, ...o }));
+  return l;
+};
+
+test('late-night vigil: she sits in the corner of the working window, watching, with slow blinks', () => {
+  const ws = [win(1, 100, 500, 600)];
+  const l = onWin(3, ws, { clock: 2.5 });
+  const fr = run(l, 120, (t) => ({ t: 5 + t, windows: ws, activeWindow: 1, hour: 2, clock: 2.5, typing: true, userIdleSec: 0, cursor: { x: 650, y: 700 } }));
+  const end = fr.at(-1)!;
+  assert.equal(end.standingOn, 1);
+  assert.ok(Math.abs(end.pos.x - 134) < 30 || Math.abs(end.pos.x - 666) < 30, `x=${end.pos.x}`);
+  assert.ok(fr.some((f) => f.action === 'vigil' && ['watch', 'loaf'].includes(f.pose)));
+  assert.ok(fr.some((f) => f.action === 'slowblink'));
+});
+
+test('no vigil outside 01:30-04:30', () => {
+  const ws = [win(1, 100, 500, 600)];
+  const l = onWin(3, ws);
+  const fr = run(l, 60, (t) => ({ t: 5 + t, windows: ws, activeWindow: 1, hour: 11, clock: 11.2, typing: true, userIdleSec: 0 }));
+  assert.ok(!fr.some((f) => f.action === 'vigil'));
+});
+
+test('morning greeting: first input after a long absence, she trots over, stretches, mews silently, flicks her tail', () => {
+  const l = new Lulu({ seed: 7, spawnX: 200 });
+  run(l, 10, () => ({ hour: 7, clock: 7.2, userIdleSec: 400 }));
+  const fr = run(l, 30, (t) => ({ t: 10 + t, hour: 7, clock: 7.2, userIdleSec: 0, cursor: { x: 900, y: 500 } }));
+  const seq = names(fr);
+  assert.deepEqual(seq.slice(0, 4), ['greet', 'stretch', 'mew', 'tail']);
+  const stretch = fr.find((f) => f.action === 'stretch')!;
+  assert.ok(Math.abs(Math.abs(stretch.pos.x - 900) - 80) < 8, `${stretch.pos.x}`);
+  assert.ok(!fr.some((f) => f.meow), 'the greeting meow is silent');
+  // only once a day
+  run(l, 5, (t) => ({ t: 50 + t, hour: 7, clock: 7.3, userIdleSec: 400 }));
+  const again = run(l, 10, (t) => ({ t: 60 + t, hour: 7, clock: 7.3, userIdleSec: 0, cursor: { x: 300, y: 500 } }));
+  assert.ok(!names(again).includes('greet'));
+});
+
+test('no greeting before 05:30', () => {
+  const l = new Lulu({ seed: 7, spawnX: 200 });
+  run(l, 10, () => ({ hour: 5, clock: 5.2, userIdleSec: 400 }));
+  const fr = run(l, 20, (t) => ({ t: 10 + t, hour: 5, clock: 5.2, userIdleSec: 0 }));
+  assert.ok(!names(fr).includes('greet'));
+});
+
+test('petting: slow strokes over her make her loaf or lie, breathing calmly, with slow blinks', () => {
+  const l = new Lulu({ seed: 9, spawnX: 700 });
+  run(l, 8, () => ({ userIdleSec: 0 }));
+  let pos = l.step(world({ t: 8.0 }), {}, 1 / 30).pos;
+  const fr: Frame[] = [];
+  for (let t = 0; t < 12; t += 1 / 30) {   // the hand follows her, stroking back and forth
+    const f = l.step(world({ t: 8 + t, userIdleSec: 0, cursorIdleSec: 0, cursor: { x: pos.x + Math.sin(t * 3) * 25, y: pos.y - 30 } }), {}, 1 / 30);
+    fr.push(f); pos = f.pos;
+  }
+  assert.ok(fr.some((f) => f.petting), 'never settled into being petted');
+  const pet = fr.filter((f) => f.petting);
+  assert.ok(pet.some((f) => f.pose === 'loaf' || f.pose === 'lie'));
+  assert.ok(pet.some((f) => f.action === 'pet-blink'));
+  // she is still being petted: she did not hop away
+  assert.ok(!fr.some((f) => f.action === 'hop'));
+});
+
+test('slow-blink exchange: cursor resting beside her for five seconds', () => {
+  const l = new Lulu({ seed: 5, spawnX: 700 });
+  run(l, 3, () => ({ userIdleSec: 0 }));
+  const pos = l.step(world({ t: 3 }), {}, 1 / 30).pos;
+  const fr = run(l, 30, (t) => ({ t: 3 + t, userIdleSec: 0, cursorIdleSec: 4 + t, cursor: { x: pos.x + 80, y: pos.y - 20 } }));
+  const seq = names(fr);
+  const i = seq.indexOf('slowblink');
+  assert.ok(i >= 0, seq.join(','));
+  assert.equal(seq[i + 1], 'loaf');
+});
+
+test('window-hop bridge: focus moves to a window within 180 px, brace, jump, land', () => {
+  const ws = [win(1, 100, 500, 600), win(2, 650, 440, 500)];
+  const l = new Lulu({ seed: 3, spawnX: 600 });
+  run(l, 4, () => ({ windows: ws, activeWindow: 1, hour: 12.5, clock: 12.5 }));
+  const fr = run(l, 8, (t) => ({ t: 4 + t, windows: ws, activeWindow: 2, hour: 12.5, clock: 12.5 }));
+  const seq = names(fr);
+  assert.deepEqual(seq.slice(0, 3), ['brace', 'jump', 'land']);
+  assert.equal(fr.at(-1)!.standingOn, 2);
+  const mid = fr.find((f) => f.action === 'jump' && f.poseTime > 0.2 && f.poseTime < 0.4)!;
+  assert.ok(Number.isFinite(mid.jumpAngle) && mid.jumpAngle !== 0);
+});
+
+test('window closed under her: fall, land, then groom', () => {
+  const ws = [win(1, 100, 500, 600)];
+  const l = onWin(4, ws);
+  assert.equal(l.step(world({ t: 5, windows: ws, activeWindow: 1, hour: 12.5, clock: 12.5 }), {}, 1 / 30).standingOn, 1);
+  const fr = run(l, 8, (t) => ({ t: 5 + t, windows: [], activeWindow: null, hour: 12.5, clock: 12.5 }));
+  const seq = names(fr);
+  assert.deepEqual(seq.slice(0, 3), ['fall', 'land', 'groom']);
+  assert.equal(fr.at(-1)!.standingOn, 'floor');
+});
+
+test('narrow ledge: slower by a quarter, with a balancing sway', () => {
+  const peak = (ws: ReturnType<typeof win>[], x: number) => {
+    const l = new Lulu({ seed: 8, spawnX: x });
+    let top = 0, bal = false;
+    for (const f of run(l, 200, () => ({ windows: ws, activeWindow: ws[0]!.id, hour: 12.5, clock: 12.5 }))) {
+      if (f.standingOn === ws[0]!.id && f.action === 'walk') { bal ||= f.balance; }
+    }
+    // measure the configured walk speed directly: distance covered per second while walking on the ledge
+    const l2 = new Lulu({ seed: 8, spawnX: x });
+    const fr = run(l2, 200, () => ({ windows: ws, activeWindow: ws[0]!.id, hour: 12.5, clock: 12.5 }));
+    for (let i = 1; i < fr.length; i++) {
+      if (fr[i]!.standingOn === ws[0]!.id && fr[i - 1]!.standingOn === ws[0]!.id && fr[i]!.action === 'walk') top = Math.max(top, Math.abs(fr[i]!.pos.x - fr[i - 1]!.pos.x) * 30);
+    }
+    return { top, bal };
+  };
+  const narrow = peak([win(1, 200, 500, 220)], 300);
+  const wide = peak([win(1, 100, 500, 900)], 300);
+  assert.ok(narrow.bal, 'no balance sway on the narrow ledge');
+  assert.ok(wide.top > 0 && narrow.top > 0);
+  assert.ok(narrow.top <= wide.top * 0.8, `narrow ${narrow.top} vs wide ${wide.top}`);
+});
+
+test('edge-peeking: on a window she sometimes sinks below the top edge, eased in and out', () => {
+  const ws = [win(1, 100, 500, 800)];
+  const l = onWin(2, ws);
+  const fr = run(l, 900, (t) => ({ t: 5 + t, windows: ws, activeWindow: 1, hour: 12.5, clock: 12.5, userIdleSec: 5 }));
+  const peeks = fr.filter((f) => f.action === 'peek');
+  assert.ok(peeks.length > 0, 'never peeked');
+  assert.ok(peeks.some((f) => f.peek >= 0.99));
+  assert.ok(peeks.every((f) => f.pose === 'watch' || f.pose === 'crouch'));
+  assert.equal(fr.filter((f) => f.action !== 'peek').filter((f) => f.peek > 0).length, 0);
+});
+
+test('edge-tracking: she walks along the ledge toward the pointer, then sits tilted toward it', () => {
+  const ws = [win(1, 100, 500, 900)];
+  const l = new Lulu({ seed: 6, spawnX: 200 });
+  run(l, 4, () => ({ windows: ws, activeWindow: 1, hour: 12.5, clock: 12.5, cursor: { x: 200, y: 700 } }));
+  const fr = run(l, 90, (t) => ({ t: 4 + t, windows: ws, activeWindow: 1, hour: 12.5, clock: 12.5, userIdleSec: 3, cursorIdleSec: 0, typing: true, cursor: { x: 800, y: 700 } }));
+  assert.ok(fr.some((f) => f.action === 'track'), 'never tracked');
+  assert.ok(Math.abs(fr.at(-1)!.pos.x - 800) < 200, `x=${fr.at(-1)!.pos.x}`);
+  const sitting = fr.filter((f) => (f.pose === 'sit' || f.pose === 'watch') && f.standingOn === 1 && Math.abs(f.pos.x - 800) > 70);
+  assert.ok(sitting.some((f) => f.tilt > 0.05 && f.tilt <= 0.07 + 1e-9), 'no head tilt toward the pointer');
+});
+
+test('fullscreen: she waits at the top-centre, and appears there when it ends', () => {
+  const l = new Lulu({ seed: 3 });
+  run(l, 5);
+  const hid = run(l, 3, (t) => ({ t: 5 + t, fullscreenApp: true }));
+  assert.equal(hid.at(-1)!.visible, false);
+  const out = run(l, 1, (t) => ({ t: 8 + t }));
+  assert.equal(out[0]!.visible, true);
+  assert.ok(Math.abs(out[0]!.pos.x - SCREEN.w / 2) < 2 && out[0]!.pos.y < 130, `${out[0]!.pos.x},${out[0]!.pos.y}`);
+  assert.ok(['sit', 'watch'].includes(out[0]!.pose));
+  assert.equal(run(l, 12, (t) => ({ t: 9 + t })).at(-1)!.standingOn, 'floor');
+});

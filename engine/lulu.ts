@@ -52,7 +52,13 @@ const IDLE: IdleDef[] = [
 
 const INTERRUPTIBLE = new Set([
   'sit', 'loaf', 'blink', 'tail', 'ear', 'groom', 'walk', 'trot', 'lie', 'listen', 'watch', 'stretch', 'yawn', 'tv', 'nudge',
+  'vigil', 'slowblink', 'peek', 'track',
 ]);
+
+const NARROW_LEDGE = 250;
+const HOP_REACH = 180;
+const VIGIL_FROM = 1.5, VIGIL_TO = 4.5;
+const GREET_AFTER = 5.5;
 
 export interface LuluOptions {
   seed?: number;
@@ -97,6 +103,24 @@ export class Lulu {
   private prevActive: number | null = null;
   /** seconds the sunbeam has been away from where she is dozing */
   private beamAwayT = 0;
+  // v2: greeting, petting, slow blinks, edge-tracking
+  private prevClock = -1;
+  private prevIdle = 0;
+  private greeted = false;
+  private cursorPrev: Vec | null = null;
+  private cursorSpeed = 0;
+  private petRev = 0;
+  private petDir = 0;
+  private petX = 0;
+  private petLast = -99;
+  private petUntil = -99;
+  private petSeg = 0;
+  private petPose: Pose = 'loaf';
+  private trackT = 0;
+  private tilt = 0;
+  private prevFocus: number | null | undefined = undefined;
+  /** hidden behind a fullscreen app, waiting at the top of the screen for it to end */
+  private waiting = false;
 
   constructor(opts: LuluOptions = {}) {
     this.opts = opts;
@@ -111,14 +135,34 @@ export class Lulu {
     if (w.presenting || w.fullscreenApp) {
       this.hidden = true;
       this.prevMusic = w.music;
+      // Fullscreen: she goes to wait at the top-centre of the screen, ready for when the app lets go.
+      if (w.fullscreenApp && !this.waiting) {
+        this.waiting = true;
+        const s = w.screen;
+        this.pos = { x: s.x + s.w / 2, y: s.y + 100 };
+        this.on = null;
+        this.vy = 0;
+        this.queue = [];
+        this.facing = 1;
+        this.action = this.mk('reveal', 'sit', Infinity, { endless: true, system: true });
+        this.actionT = 0;
+      }
       return this.frame();
     }
     this.hidden = false;
+    if (this.waiting) {
+      this.waiting = false;
+      this.action = this.mk('reveal', 'watch', 3.5, { system: true });
+      this.actionT = 0;
+    }
 
     this.handleInput(input);
     this.watchMusic();
     this.watchTv();
     this.watchBreak();
+    this.watchGreeting();
+    this.watchCursor(dt);
+    this.watchFocusHop();
 
     if (this.action.name === 'carried') {
       this.pos = { x: w.cursor.x, y: w.cursor.y + 62 }; // scruff of the neck at the cursor
@@ -141,8 +185,22 @@ export class Lulu {
     }
     this.clampToScreen();
     this.rememberRects();
+    this.trackHead(dt);
     this.lastT = w.t;
     return this.frame();
+  }
+
+  /** Edge-tracking bookkeeping and the head tilt toward the pointer (a deadzone, and eased, so nothing jitters). */
+  private trackHead(dt: number) {
+    const w = this.w;
+    const onActive = typeof this.on === 'number' && this.on === w.activeWindow;
+    const off = Math.abs(w.cursor.x - this.pos.x) > 140 && w.cursorIdleSec < 3;
+    this.trackT = onActive && off ? this.trackT + dt : 0;
+    const p = this.action.pose;
+    const dx = w.cursor.x - this.pos.x;
+    const want = typeof this.on === 'number' && (p === 'sit' || p === 'watch') && Math.abs(dx) > 60 && Math.abs(dx) < 1200
+      ? Math.sign(dx) * 0.07 : 0;
+    this.tilt += (want - this.tilt) * Math.min(1, dt * 2.5);
   }
 
   // ---------------------------------------------------------------- setup
@@ -289,6 +347,119 @@ export class Lulu {
     this.prevNudge = due;
   }
 
+  // ---------------------------------------------------------------- v2: day, cursor, focus
+
+  private awake(): boolean {
+    return INTERRUPTIBLE.has(this.action.name) || this.action.name === 'nap' || this.action.name === 'sunnap';
+  }
+
+  /** The first input of the day, after a long absence: she trots over, stretches, says a silent hello, flicks her tail. */
+  private watchGreeting() {
+    const w = this.w, c = this.clock();
+    if ((this.prevClock >= 0 && c < this.prevClock - 6) || c < GREET_AFTER) this.greeted = false;
+    this.prevClock = c;
+    const back = this.prevIdle >= 300 && w.userIdleSec < 2;
+    this.prevIdle = w.userIdleSec;
+    if (!back || this.greeted || c < GREET_AFTER) return;
+    this.greeted = true;
+    if (!this.awake() || this.on === null || w.breakNudge) return;
+    const [lo, hi] = this.span();
+    const side = this.pos.x < w.cursor.x ? -1 : 1;
+    this.queue = [this.mk('stretch', 'stretch', 2.6), this.mk('mew', 'yawn', 1.4), this.mk('tail', 'tail', 1.6)];
+    this.startNow(this.mk('greet', 'trot', 12, { speed: SPEED.trot, targetX: clamp(w.cursor.x + side * 80, lo, hi), system: true }));
+  }
+
+  /** Cursor speed, petting (slow strokes over her), and the slow-blink exchange. */
+  private watchCursor(dt: number) {
+    const w = this.w, c = w.cursor;
+    const prev = this.cursorPrev;
+    this.cursorPrev = { x: c.x, y: c.y };
+    this.cursorSpeed = prev && dt > 0 ? Math.hypot(c.x - prev.x, c.y - prev.y) / dt : 0;
+    const name = this.action.name;
+    if (this.on === null || name === 'carried' || name === 'sleep' || name === 'reveal') { this.petRev = 0; this.petDir = 0; return; }
+
+    // Petting: slow back-and-forth over her body.
+    const inBox = Math.abs(c.x - this.pos.x) < 55 && c.y > this.pos.y - 85 && c.y < this.pos.y + 8;
+    if (!inBox) { this.petRev = 0; this.petDir = 0; }
+    else if (this.cursorSpeed < 450) {
+      if (w.t - this.petLast > 1.6 && w.t > this.petUntil) { this.petRev = 0; this.petDir = 0; }
+      const dx = c.x - this.petX;
+      if (Math.abs(dx) > 6) {
+        const d = dx > 0 ? 1 : -1;
+        if (this.petDir !== 0 && d !== this.petDir) { this.petRev++; this.petLast = w.t; }
+        else if (this.petDir === 0) this.petLast = w.t;
+        this.petDir = d;
+        this.petX = c.x;
+      }
+      if (this.petRev >= 3) {
+        const starting = w.t > this.petUntil;
+        this.petUntil = w.t + 3.2;
+        if (starting && (INTERRUPTIBLE.has(name) || name === 'nap' || name === 'sunnap')) {
+          this.petSeg = 0;
+          this.petPose = this.rng() < 0.6 ? 'loaf' : 'lie';
+          this.queue = [];
+          this.startNow(this.mk('pet', this.petPose, this.range(2.5, 4), { system: true }));
+        }
+      }
+    }
+
+    // Slow-blink exchange: the cursor rests near her for five seconds while she sits or watches.
+    if ((this.action.pose === 'sit' || this.action.pose === 'watch') && INTERRUPTIBLE.has(name) && name !== 'slowblink'
+      && w.cursorIdleSec >= 5 && w.t > this.petUntil && this.cdOk('slowblink')
+      && Math.hypot(c.x - this.pos.x, c.y - (this.pos.y - 30)) < 130) {
+      this.cd.slowblink = w.t + 60;
+      this.facing = c.x >= this.pos.x ? 1 : -1;
+      this.queue = [this.mk('loaf', 'loaf', this.range(5, 9))];
+      this.startNow(this.mk('slowblink', 'blink', 2.4, { system: true }));
+    }
+  }
+
+  /** Focus moved to a window just a short hop away: brace, jump, land. */
+  private watchFocusHop() {
+    const w = this.w, f = w.activeWindow;
+    if (this.prevFocus === undefined) { this.prevFocus = f; return; }
+    if (f === this.prevFocus) return;
+    this.prevFocus = f;
+    if (f === null || f === this.on || this.on === null) return;
+    if (!INTERRUPTIBLE.has(this.action.name) || w.reduceMotion || w.typing) return;
+    const sched = schedule(this.clock());
+    if (sched.inWindow || sched.windDown) return;
+    const win = w.windows.find((v) => v.id === f);
+    if (!win || !this.perchable(win)) return;
+    const toX = clamp(this.pos.x, win.x + EDGE + 10, win.x + win.w - EDGE - 10);
+    const dist = Math.hypot(toX - this.pos.x, win.y - this.pos.y);
+    if (dist > HOP_REACH) return;
+    this.queue = [this.mk('jump', 'jump', JUMP_TIME, { jumpTo: { x: toX, y: win.y, surface: win.id }, mood: 'playful', system: true })];
+    this.startNow(this.mk('brace', 'crouch', 0.25, { system: true }));
+  }
+
+  /** Late-night company: she keeps the user's window corner, watching, with slow blinks. */
+  private vigil(): Action | null {
+    const w = this.w, c = this.clock();
+    if (c < VIGIL_FROM || c >= VIGIL_TO) return null;
+    if (!(w.typing || w.userIdleSec < 20) || w.activeWindow === null) return null;
+    const win = w.windows.find((v) => v.id === w.activeWindow);
+    if (!win || !this.perchable(win) || this.on === null) return null;
+    const [lo, hi] = this.span();
+    if (this.on !== win.id) {
+      if (this.pos.y - win.y > 520) return null;
+      const toX = clamp(this.pos.x, win.x + EDGE + 10, win.x + win.w - EDGE - 10);
+      const jump = this.mk('jump', 'jump', JUMP_TIME, { jumpTo: { x: toX, y: win.y, surface: win.id }, system: true });
+      const gap = toX - this.pos.x;
+      if (Math.abs(gap) > 420) {
+        this.queue = [this.mk('brace', 'crouch', 0.25, { system: true }), jump];
+        return this.mk('approach', 'walk', 20, { speed: SPEED.walk * 2, targetX: clamp(toX - Math.sign(gap) * 300, lo, hi) });
+      }
+      this.queue = [jump];
+      return this.mk('brace', 'crouch', 0.25, { system: true });
+    }
+    const cx = this.pos.x - win.x < win.x + win.w - this.pos.x ? win.x + EDGE + 16 : win.x + win.w - EDGE - 16;
+    if (Math.abs(this.pos.x - cx) > 24) return this.mk('vigil-walk', 'walk', 40, { speed: SPEED.walk, targetX: cx });
+    this.facing = w.cursor.x >= this.pos.x ? 1 : -1;
+    if (this.rng() < 0.6) this.queue = [this.mk('slowblink', 'blink', 2.4)];
+    return this.mk('vigil', this.rng() < 0.6 ? 'watch' : 'loaf', this.range(8, 16));
+  }
+
   // ---------------------------------------------------------------- physics
 
   private ride() {
@@ -299,6 +470,8 @@ export class Lulu {
         this.on = null;
         this.vy = 0;
         if (this.action.name !== 'jump') {
+          // Her window closed or went away under her: "I meant to do that" once she has landed.
+          this.queue = win ? [] : [this.mk('groom', 'groom', 3.5)];
           this.startNow({ name: 'fall', pose: 'fall', dur: Infinity, endless: true, system: true });
         }
       } else {
@@ -313,7 +486,7 @@ export class Lulu {
   }
 
   private airborne(dt: number) {
-    if (this.on !== null || this.action.name === 'jump') return;
+    if (this.on !== null || this.action.name === 'jump' || this.action.name === 'reveal') return;
     if (this.action.name !== 'fall') {
       this.startNow({ name: 'fall', pose: 'fall', dur: Infinity, endless: true, system: true });
     }
@@ -344,7 +517,7 @@ export class Lulu {
   private hopAwayCheck(dt: number) {
     const w = this.w;
     const near = Math.hypot(w.cursor.x - this.pos.x, w.cursor.y - (this.pos.y - 30)) < 70;
-    this.nearT = near && w.cursorIdleSec < 0.4 ? this.nearT + dt : 0;
+    this.nearT = near && w.cursorIdleSec < 0.4 && this.cursorSpeed > 300 ? this.nearT + dt : 0;
     // While she is asking you to take a break she stays put, so you can click her.
     if (!w.breakNudge && this.nearT > 1.2 && INTERRUPTIBLE.has(this.action.name) && this.cdOk('hop') && this.on !== null) {
       this.cd.hop = w.t + 8;
@@ -516,8 +689,30 @@ export class Lulu {
     return this.v < 75 ? 'walk' : this.v < 210 ? 'trot' : 'run';
   }
 
+  private narrow(): boolean {
+    if (typeof this.on !== 'number') return false;
+    const win = this.w.windows.find((v) => v.id === this.on);
+    return !!win && win.w < NARROW_LEDGE;
+  }
+
+  private jumpAngle(): number {
+    const a = this.action;
+    if (!a.jumpTo || !a.from) return 0;
+    const k = clamp(this.actionT / JUMP_TIME, 0, 1);
+    const vx = Math.abs(a.jumpTo.x - a.from.x) / JUMP_TIME;
+    const vy = (a.jumpTo.y - a.from.y) / JUMP_TIME - (4 * JUMP_ARC * (1 - 2 * k)) / JUMP_TIME;
+    return clamp(Math.atan2(vy, Math.max(vx, 60)), -0.7, 0.7);
+  }
+
   private frame(): Frame {
+    const a = this.action;
+    const peek = a.name === 'peek' ? clamp(Math.min(this.actionT / 0.6, (a.dur - this.actionT) / 0.6), 0, 1) : 0;
     return {
+      tilt: this.tilt,
+      peek,
+      petting: a.name.startsWith('pet'),
+      balance: this.narrow() && this.v > 6,
+      jumpAngle: this.jumpAngle(),
       pos: { ...this.pos },
       facing: this.facing,
       pose: this.gaitPose(),
@@ -583,8 +778,9 @@ export class Lulu {
       const dist = Math.abs(dx);
       const want: 1 | -1 = dx >= 0 ? 1 : -1;
       // Ease in and out: a cat gathers speed, and she brakes before the spot rather than stopping dead.
-      const accel = a.speed / 0.45, brake = a.speed / 0.55;
-      let vGoal = Math.min(a.speed, Math.max(Math.sqrt(2 * 0.55 * brake * dist), 10));
+      const spd = a.speed * (this.narrow() ? 0.75 : 1);   // a narrow ledge: careful steps
+      const accel = spd / 0.45, brake = spd / 0.55;
+      let vGoal = Math.min(spd, Math.max(Math.sqrt(2 * 0.55 * brake * dist), 10));
       if (want !== this.vdir && this.v > 15) vGoal = 0;          // turning around: slow down first
       else { this.vdir = want; this.facing = want; }
       this.v = this.v < vGoal ? Math.min(vGoal, this.v + accel * dt) : Math.max(vGoal, this.v - brake * dt);
@@ -654,6 +850,18 @@ export class Lulu {
     if (sleepy) return sleepy;
     const windingDown = schedule(this.clock()).windDown;
 
+    // Being stroked: loaf or lie, with slow blinks and ear twitches, for as long as the strokes go on.
+    if (w.t < this.petUntil && this.on !== null) {
+      const n = ++this.petSeg;
+      if (n % 3 === 1) return this.mk('pet-blink', 'blink', 2.2);
+      if (n % 3 === 2 && this.rng() < 0.6) return this.mk('pet-ear', 'ear', 0.8);
+      return this.mk('pet', this.petPose, this.range(2.5, 4));
+    }
+
+    // Late night, and the user is still at it: she keeps them company.
+    const company = this.vigil();
+    if (company) return company;
+
     // The user has gone away: a light nap (loaf or lie) until they are back.
     if (w.userIdleSec >= (night ? 30 : 60)) {
       this.queue = [{ name: 'nap', pose: this.rng() < 0.6 ? 'loaf' : 'lie', dur: Infinity, endless: true }];
@@ -699,6 +907,24 @@ export class Lulu {
       return this.mk('watch', 'watch', 3, { mood: 'playful' });
     }
 
+    // Edge-tracking: perched on the working window, she drifts along the ledge to stay near the pointer.
+    if (typeof this.on === 'number' && this.on === w.activeWindow && !w.reduceMotion && !windingDown
+      && this.trackT >= 1.5 && this.cdOk('track')) {
+      const tx = clamp(w.cursor.x, rlo, rhi);
+      if (Math.abs(tx - this.pos.x) > 80 && !this.inNoGo(tx)) {
+        this.cd.track = now + 5;
+        const pose: Pose = this.rng() < 0.6 ? 'sit' : 'watch';
+        this.queue = [this.mk(pose, pose, this.range(3, 6))];
+        return this.mk('track', 'walk', 30, { speed: SPEED.walk * 0.8, targetX: tx });
+      }
+    }
+
+    // Edge-peeking: sink below the window's top edge, so only ears and eyes show.
+    if (typeof this.on === 'number' && !windingDown && this.cdOk('peek') && this.rng() < 0.15) {
+      this.cd.peek = now + 50;
+      return this.mk('peek', this.rng() < 0.7 ? 'watch' : 'crouch', this.range(4, 7));
+    }
+
     // Follow the user's working window, like a cat following you around the house.
     if (!still && !windingDown && w.activeWindow !== null && w.activeWindow !== this.on && this.cdOk('follow') && this.rng() < 0.5) {
       const win = w.windows.find((v) => v.id === w.activeWindow);
@@ -712,11 +938,12 @@ export class Lulu {
           });
           const gap = toX - this.pos.x;
           if (Math.abs(gap) > 420) {
-            this.queue = [jump];
+            this.queue = [this.mk('brace', 'crouch', 0.25, { system: true }), jump];
             const stop = toX - Math.sign(gap) * 300;
             return this.mk('approach', 'trot', 12, { speed: SPEED.trot, targetX: clamp(stop, lo, hi) });
           }
-          return jump;
+          this.queue = [jump];
+          return this.mk('brace', 'crouch', 0.25, { system: true });
         }
       }
     }

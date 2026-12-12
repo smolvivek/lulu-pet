@@ -42,11 +42,21 @@ function drawSprite(ctx: CanvasRenderingContext2D, f: Frame, t: number) {
   const { x, y } = f.pos, p = f.pose, pt = f.poseTime;
   ctx.save();
   ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  if (f.peek > 0) {
+    // Over the ledge: everything below her feet line (the window's top edge) is cut away while she sinks.
+    const key = POSES[p]?.[0], m = key ? PIECES[key] : undefined;
+    ctx.beginPath(); ctx.rect(x - 400, y - 600, 800, 600); ctx.clip();
+    ctx.translate(0, (m ? m.h * SCALE : 90) * 0.35 * f.peek);
+  }
   ctx.translate(x, y);
   ctx.scale(f.facing, 1);
+  if (f.balance) ctx.rotate(Math.sin(t * 3.2) * 0.052);          // ±3° on a narrow ledge
+  if (f.tilt) ctx.rotate(f.tilt * f.facing);                       // head tilt toward the pointer (mirror-corrected)
   const breathe = (hz: number, amt: number) => 1 + Math.sin(t * hz) * amt;
   // Deep sleep: scaleY swings 0.985 to 1.015 on a 4-second sine.
   const deepBreath = 1 + 0.015 * Math.sin((t * Math.PI * 2) / 4);
+  // Being stroked: a calm 4 s in, 6 s out.
+  const calm = () => { const q = (t % 10) / 10; return 1 + 0.02 * ((q < 0.4 ? 0.5 - 0.5 * Math.cos((Math.PI * q) / 0.4) : 0.5 + 0.5 * Math.cos((Math.PI * (q - 0.4)) / 0.6)) * 2 - 1); };
   const step = Math.floor(phase * 2);
   const bob = Math.abs(Math.sin(phase * Math.PI * 2));
 
@@ -55,11 +65,15 @@ function drawSprite(ctx: CanvasRenderingContext2D, f: Frame, t: number) {
     case 'trot': ctx.translate(0, -bob * 3); ctx.rotate(0.02); pose(ctx, 'trot', step); break;
     case 'run': ctx.translate(0, -bob * 6); ctx.rotate(0.05); pose(ctx, 'run', step); break;
     case 'stand': ctx.scale(1, breathe(1.8, 0.01)); pose(ctx, 'stand'); break;
-    case 'crouch': ctx.rotate(Math.sin(t * 14) * 0.015); pose(ctx, 'crouch'); break;   // haunch wiggle
+    case 'crouch': {
+      if (f.action === 'brace') { const e = Math.min(1, pt / 0.25); ctx.scale(1 + 0.08 * e, 1 - 0.14 * e); }   // anticipation squash
+      else ctx.rotate(Math.sin(t * 14) * 0.015);                                                               // haunch wiggle
+      pose(ctx, 'crouch'); break;
+    }
     case 'pounce': pose(ctx, 'pounce'); break;
     case 'jump': {
       const stretch = 1 + 0.1 * Math.max(0, 1 - pt / 0.2);                     // springs up off her haunches
-      ctx.rotate(-0.08); ctx.scale(1 / Math.sqrt(stretch), stretch); pose(ctx, 'jump'); break;
+      ctx.rotate(f.jumpAngle * 0.9); ctx.scale(1 / Math.sqrt(stretch), stretch); pose(ctx, 'jump'); break;
     }
     case 'fall': pose(ctx, 'fall'); break;
     case 'land': {
@@ -68,8 +82,8 @@ function drawSprite(ctx: CanvasRenderingContext2D, f: Frame, t: number) {
     }
     case 'carried': ctx.rotate(Math.sin(t * 4.2) * 0.05); pose(ctx, 'carried'); break;
     case 'sleep': ctx.scale(1, f.action === 'sleep' ? deepBreath : breathe(1.6, 0.015)); pose(ctx, 'sleep'); break;
-    case 'lie': ctx.scale(1, breathe(1.8, 0.01)); pose(ctx, 'lie'); break;
-    case 'loaf': ctx.scale(1, breathe(1.8, 0.01)); pose(ctx, 'loaf'); break;
+    case 'lie': ctx.scale(1, f.petting ? calm() : breathe(1.8, 0.01)); pose(ctx, 'lie'); break;
+    case 'loaf': ctx.scale(1, f.petting ? calm() : breathe(1.8, 0.01)); pose(ctx, 'loaf'); break;
     case 'groom': pose(ctx, 'groom'); break;
     case 'stretch': pose(ctx, 'stretch'); break;
     case 'yawn': pose(ctx, 'yawn'); break;
@@ -81,7 +95,9 @@ function drawSprite(ctx: CanvasRenderingContext2D, f: Frame, t: number) {
     case 'tail': ctx.rotate(Math.sin(t * 9) * 0.012); ctx.scale(1, breathe(1.8, 0.008)); pose(ctx, 'tail'); break;
     case 'blink': {
       // eyes shut only in the middle of the action: open, slow close, hold, open
-      ctx.scale(1, breathe(1.8, 0.008)); pose(ctx, pt > 0.2 && pt < 0.85 ? 'blink' : 'sit'); break;
+      const slow = f.action === 'slowblink' || f.action === 'pet-blink';
+      ctx.scale(1, breathe(1.8, 0.008));
+      pose(ctx, (slow ? pt > 0.4 && pt < 1.7 : pt > 0.2 && pt < 0.85) ? 'blink' : 'sit'); break;
     }
     default: ctx.scale(1, breathe(1.8, 0.008)); pose(ctx, 'sit');
   }
@@ -102,7 +118,7 @@ function surface(c: HTMLCanvasElement | null, px: number): HTMLCanvasElement {
 export function drawLulu(ctx: CanvasRenderingContext2D, f: Frame, t: number, clock: number) {
   if (!f.visible || !ready()) { lastX = null; return; }
   advanceGait(f.pos.x, t);
-  drawShadows(ctx, f, clock);
+  if (f.peek < 0.05) drawShadows(ctx, f, clock);
   const L = lightFor(clock, f.warm);
   if (!L.wash && !L.rim && L.opacity === 1) { drawSprite(ctx, f, t); return; }
 

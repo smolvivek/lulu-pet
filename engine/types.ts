@@ -71,4 +71,14 @@ export interface Frame {
   warm: number;
   /** y of the surface below her, for her shadow (equals pos.y when she is standing) */
   groundY: number;
+  /** radians, clockwise on screen: head tilt toward the pointer while she perches on a window */
+  tilt: number;
+  /** 0..1: how far she has dropped below the window's top edge, so only her ears and eyes show */
+  peek: number;
+  /** being stroked by the cursor: the renderer slows her breathing and the sound layer may purr */
+  petting: boolean;
+  /** walking a narrow ledge: the renderer adds a little balancing sway */
+  balance: boolean;
+  /** radians, along the jump's velocity tangent (0 when not jumping) */
+  jumpAngle: number;
 }
