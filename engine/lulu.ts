@@ -921,7 +921,7 @@ export class Lulu {
         // she runs to where it is coming down, and stops beside it
         const [flo, fhi] = this.span();
         const gap = pl.x - this.pos.x;
-        if (!w.typing && !w.reduceMotion) { a.pose = 'run'; a.speed = SPEED.run * 0.8; a.targetX = clamp(pl.x - (gap >= 0 ? 1 : -1) * 30, flo, fhi); }   // eases to a stop beside it
+        if (!w.typing && !w.reduceMotion) { a.pose = 'run'; a.speed = SPEED.run * 0.8; a.targetX = clamp(pl.x - (gap >= 0 ? 1 : -1) * 30, Math.max(flo, this.w.screen.x + 60), Math.min(fhi, this.w.screen.x + this.w.screen.w - 60)); }   // eases to a stop beside it
         else { a.pose = 'stand'; a.speed = undefined; a.targetX = undefined; this.facing = gap >= 0 ? 1 : -1; }
       }
     }
