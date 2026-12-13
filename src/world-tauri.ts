@@ -14,6 +14,15 @@ const localClock = () => {
   if (preview) return (preview.from + (performance.now() - preview.at) / 3.6e6) % 24;
   const d = new Date(); return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
 };
+
+// Tray: yarn mode (15 s), rainy-day mood, focus timer, eye-rest mirror.
+const mode = { laserUntil: 0, rain: false, focusEnd: 0, focusDoneUntil: 0, eyeOn: true };
+listen('lulu-laser', () => { mode.laserUntil = performance.now() / 1000 + 15; }).catch(() => {});
+listen<boolean>('lulu-rain', (e) => { mode.rain = !!e.payload; }).catch(() => {});
+listen<boolean>('lulu-eye', (e) => { mode.eyeOn = !!e.payload; }).catch(() => {});
+listen<number>('lulu-focus', (e) => { mode.focusEnd = e.payload > 0 ? performance.now() / 1000 + e.payload * 60 : 0; mode.focusDoneUntil = 0; }).catch(() => {});
+const TROPHY_EVERY = 3 * 24 * 3600 * 1000;
+
 listen<string>('lulu-clock', (e) => { preview = e.payload === 'live' ? null : { from: Number(e.payload), at: performance.now() }; }).catch(() => {});
 
 export async function makeTauriWorld(canvas: HTMLCanvasElement) {
@@ -45,20 +54,45 @@ export async function makeTauriWorld(canvas: HTMLCanvasElement) {
   }, 2000);
 
   // Windows, input idle, typing: one snapshot every 3 s.
-  const sys = { idleAt: 0, idle: null as number | null, key: 99, windows: [] as WinRect[], active: null as number | null, fullscreen: false };
+  const sys = { idleAt: 0, idle: null as number | null, key: 99, windows: [] as WinRect[], active: null as number | null, fullscreen: false, switches: [] as number[] };
   setInterval(async () => {
     try {
       const raw = parseSys(await invoke<string>('sys_info'));
       if (!raw) return;
       await refreshGeo();
-      const bits = windowBits(raw.windows ?? [], { x: geo.ox / geo.k, y: geo.oy / geo.k }, { w: screen.width, h: screen.height });
+      // Windows reports physical pixels; macOS already reports points.
+      const rawWins = (raw as { physical?: boolean }).physical ? (raw.windows ?? []).map((w) => ({ ...w, x: w.x / geo.k, y: w.y / geo.k, w: w.w / geo.k, h: w.h / geo.k })) : raw.windows ?? [];
+      const bits = windowBits(rawWins, { x: geo.ox / geo.k, y: geo.oy / geo.k }, { w: screen.width, h: screen.height });
+      if (bits.activeWindow !== sys.active && sys.active !== null) sys.switches.push(performance.now() / 1000);
       sys.windows = bits.windows; sys.active = bits.activeWindow; sys.fullscreen = bits.fullscreenApp;
       if (typeof raw.idle === 'number') { sys.idle = raw.idle; sys.idleAt = performance.now() / 1000; }
       if (typeof raw.key === 'number') sys.key = raw.key + 0; // seconds since last key press at snapshot time
     } catch { /* keep the previous snapshot */ }
-  }, 3000);
+  }, 250);
 
   // The TV dashboard (see src-tauri/src/tv.rs): is something playing, and is break buddy switched on?
+  // Battery (every 30 s), and the wellbeing clocks: continuous work, steady flow, eye-rest.
+  const bat = { low: false };
+  const pollBattery = async () => {
+    try { const j = await invoke<string>('battery'); if (!j) { bat.low = false; return; } const b = JSON.parse(j) as { pct: number; ac: boolean }; bat.low = b.pct < 20 && !b.ac; } catch { /* no battery */ }
+  };
+  pollBattery(); setInterval(pollBattery, 30000);
+  const well = { work: 0, flow: 0, at: performance.now() / 1000, eyeShown: false, trophyShown: false };
+  setInterval(() => {
+    const t = performance.now() / 1000, dt = Math.min(10, t - well.at); well.at = t;
+    const fresh = sys.idle !== null && t - sys.idleAt < 8;
+    const idle = fresh ? sys.idle! + (t - sys.idleAt) : t - s.lastMove;
+    if (dt > 60 || idle >= 120) { well.work = 0; well.flow = 0; well.eyeShown = false; return; }
+    well.work += dt;
+    sys.switches = sys.switches.filter((x) => t - x < 300);
+    // Window-thrashing (8+ switches in 5 minutes) breaks a steady stretch.
+    well.flow = sys.switches.length >= 8 ? 0 : well.flow + dt;
+    if (mode.focusEnd > 0 && t >= mode.focusEnd) { mode.focusEnd = 0; mode.focusDoneUntil = t + 6; }
+  }, 2000);
+
+  // Something dragged over her: the button is down, it went down away from her, and the pointer has travelled.
+  const drag = { down: false, from: null as { x: number; y: number } | null, onHer: false };
+
   const tv = { buddy: false, watching: false, break: freshBreak(), at: performance.now() / 1000 };
   setInterval(async () => {
     try {
@@ -79,6 +113,8 @@ export async function makeTauriWorld(canvas: HTMLCanvasElement) {
       tv.break = freshBreak();
       invoke('tv_break').catch(() => {});
     },
+    eyeRestShown() { well.eyeShown = true; well.work = 0; },
+    trophyShown() { try { localStorage.setItem('lulu.trophyAt', String(Date.now())); } catch { /* private mode */ } },
     async poll(hit: (x: number, y: number) => boolean) {
       if (busy) return; busy = true;
       try {
@@ -87,6 +123,10 @@ export async function makeTauriWorld(canvas: HTMLCanvasElement) {
         s.cursor = { x: (p.x - geo.ox) / geo.k, y: (p.y - geo.oy) / geo.k };
         const t = performance.now() / 1000;
         if (Math.abs(s.cursor.x - s.last.x) > 2 || Math.abs(s.cursor.y - s.last.y) > 2) { s.lastMove = t; s.last = { ...s.cursor }; }
+        const down = await invoke<boolean>('mouse_down').catch(() => false);
+        if (down && !drag.down) { drag.from = { ...s.cursor }; drag.onHer = hit(s.cursor.x, s.cursor.y); }
+        if (!down) drag.from = null;
+        drag.down = down;
         const over = hit(s.cursor.x, s.cursor.y);
         if (over === ignoring) { ignoring = !over; await win.setIgnoreCursorEvents(ignoring); }
       } finally { busy = false; }
@@ -104,6 +144,11 @@ export async function makeTauriWorld(canvas: HTMLCanvasElement) {
         music: music.state, trackChangedAt: 0, reduceMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
         presenting: false, fullscreenApp: sys.fullscreen,
         watchingTv: tv.watching, breakNudge: tv.break.nudging !== null,
+        month: new Date().getMonth(), lowBattery: bat.low, laser: t < mode.laserUntil, rain: mode.rain,
+        focus: mode.focusEnd > 0 ? 'running' : t < mode.focusDoneUntil ? 'done' : null,
+        eyeRest: mode.eyeOn && well.work >= 45 * 60, flow: well.flow >= 30 * 60,
+        dragging: drag.down && !drag.onHer && !!drag.from && Math.hypot(s.cursor.x - drag.from.x, s.cursor.y - drag.from.y) > 24,
+        trophyOk: Date.now() - Number((() => { try { return localStorage.getItem('lulu.trophyAt'); } catch { return 0; } })() ?? 0) > TROPHY_EVERY,
       } as World;
     },
   };

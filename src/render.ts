@@ -10,13 +10,14 @@ type Piece = { w: number; h: number; ax: number };
 const PIECES = manifest.pieces as Record<string, Piece>;
 const POSES = manifest.poses as Record<string, string[]>;
 const SCALE = manifest.scale;             // screen px per sheet px
-const CYCLE_PX = 72;                      // screen px per two-step gait cycle (foot-lock)
+const CYCLE_PX = 62;                       // screen px per two-step gait cycle (about two steps a second at walking pace)
 
 const IMAGES: Record<string, HTMLImageElement> = Object.fromEntries(
   Object.keys(PIECES).map((k) => { const i = new Image(); i.src = `/sprites/v2/${k}.png`; return [k, i]; }),
 );
 const ready = () => Object.values(IMAGES).every((i) => i.complete && i.naturalWidth);
 
+const trail: Frame[] = [];
 let phase = 0, lastX: number | null = null, lastT = 0;
 
 /** draw one piece with its feet (bottom, anchored at the paws) on the origin */
@@ -61,13 +62,33 @@ function drawSprite(ctx: CanvasRenderingContext2D, f: Frame, t: number) {
   const bob = Math.abs(Math.sin(phase * Math.PI * 2));
 
   switch (p) {
-    case 'walk': ctx.translate(0, -bob * 1.5); pose(ctx, 'walk', step); break;
-    case 'trot': ctx.translate(0, -bob * 3); ctx.rotate(0.02); pose(ctx, 'trot', step); break;
-    case 'run': ctx.translate(0, -bob * 6); ctx.rotate(0.05); pose(ctx, 'run', step); break;
+    case 'walk':
+      if (f.action === 'stalk') ctx.scale(1.03, 0.92);                                                         // low, creeping
+      // Only one drawing is a true side-view stride (the other is her standing head-on), so the gait is done in code:
+      // a double-step bob, a gentle rock, and a slight stretch on each stride.
+      ctx.translate(0, -bob * 2.2); ctx.rotate(Math.sin(phase * Math.PI * 2) * 0.022);
+      ctx.scale(1 + Math.sin(phase * Math.PI * 4) * 0.018, 1);
+      pose(ctx, 'walk', 0); break;
+    case 'trot':
+      // one side-view drawing, driven in code: quick double bob, forward lean, a little stretch per stride
+      ctx.translate(0, -bob * 3.4); ctx.rotate(0.03 + Math.sin(phase * Math.PI * 2) * 0.02);
+      ctx.scale(1 + Math.sin(phase * Math.PI * 4) * 0.022, 1 - Math.sin(phase * Math.PI * 4) * 0.012);
+      pose(ctx, 'trot', 0); break;
+    case 'run': {
+      // the gallop drawing alone (the other frame was a front-on pounce and made the run flicker): gather and extend
+      const g = Math.sin(phase * Math.PI * 2);
+      ctx.translate(0, -(0.5 + 0.5 * g) * 8); ctx.rotate(0.03 - g * 0.04);
+      ctx.scale(1 + g * 0.045, 1 - g * 0.03);
+      pose(ctx, 'run', 0); break;
+    }
     case 'stand': ctx.scale(1, breathe(1.8, 0.01)); pose(ctx, 'stand'); break;
     case 'crouch': {
       if (f.action === 'brace') { const e = Math.min(1, pt / 0.25); ctx.scale(1 + 0.08 * e, 1 - 0.14 * e); }   // anticipation squash
-      else ctx.rotate(Math.sin(t * 14) * 0.015);                                                               // haunch wiggle
+      else if (f.action === 'skid') ctx.rotate(0.16 * Math.max(0, 1 - pt / 0.2));                             // forward tilt as she brakes
+      else if (f.action === 'ambush') {                                                                          // haunch wiggle, building
+        const g = Math.min(1, pt / 1.2);
+        ctx.translate(Math.sin(t * 17) * 1.6 * g, 0); ctx.rotate(Math.sin(t * 17) * (0.012 + 0.03 * g));
+      } else ctx.rotate(Math.sin(t * 14) * 0.015);
       pose(ctx, 'crouch'); break;
     }
     case 'pounce': pose(ctx, 'pounce'); break;
@@ -75,12 +96,17 @@ function drawSprite(ctx: CanvasRenderingContext2D, f: Frame, t: number) {
       const stretch = 1 + 0.1 * Math.max(0, 1 - pt / 0.2);                     // springs up off her haunches
       ctx.rotate(f.jumpAngle * 0.9); ctx.scale(1 / Math.sqrt(stretch), stretch); pose(ctx, 'jump'); break;
     }
-    case 'fall': pose(ctx, 'fall'); break;
+    case 'fall': ctx.translate(0, -90); ctx.rotate(f.swing * f.facing); ctx.translate(0, 90); pose(ctx, 'fall'); break;
     case 'land': {
       const e = Math.max(0, 1 - pt / 0.35);                                       // impact squash, settling
       ctx.scale(1 + 0.1 * e, 1 - 0.14 * e); pose(ctx, 'land'); break;
     }
-    case 'carried': ctx.rotate(Math.sin(t * 4.2) * 0.05); pose(ctx, 'carried'); break;
+    case 'carried': {
+      // hang from the scruff: pivot where the cursor holds her
+      const PIVOT = 90;
+      ctx.translate(0, -PIVOT); ctx.rotate(f.swing * f.facing); ctx.translate(0, PIVOT);
+      pose(ctx, 'carried'); break;
+    }
     case 'sleep': ctx.scale(1, f.action === 'sleep' ? deepBreath : breathe(1.6, 0.015)); pose(ctx, 'sleep'); break;
     case 'lie': ctx.scale(1, f.petting ? calm() : breathe(1.8, 0.01)); pose(ctx, 'lie'); break;
     case 'loaf': ctx.scale(1, f.petting ? calm() : breathe(1.8, 0.01)); pose(ctx, 'loaf'); break;
@@ -106,7 +132,7 @@ function drawSprite(ctx: CanvasRenderingContext2D, f: Frame, t: number) {
 
 // ---------------------------------------------------------------- lighting
 
-const SPAN = 220, FEET_Y = 190;           // offscreen work area (css px) and where her feet sit in it
+const SPAN = 300, FEET_Y = 260;           // offscreen work area (css px) and where her feet sit in it
 let off: HTMLCanvasElement | null = null, rim: HTMLCanvasElement | null = null;
 function surface(c: HTMLCanvasElement | null, px: number): HTMLCanvasElement {
   c ??= document.createElement('canvas');
@@ -116,9 +142,18 @@ function surface(c: HTMLCanvasElement | null, px: number): HTMLCanvasElement {
 
 /** Shadows, then her, then whatever light the hour and the sunbeam put on her. */
 export function drawLulu(ctx: CanvasRenderingContext2D, f: Frame, t: number, clock: number) {
-  if (!f.visible || !ready()) { lastX = null; return; }
+  if (!f.visible || !ready()) { lastX = null; trail.length = 0; return; }
   advanceGait(f.pos.x, t);
   if (f.peek < 0.05) drawShadows(ctx, f, clock);
+  // Motion trail: two faint afterimages from a few frames back, only at peak zoomies speed.
+  trail.push(f); if (trail.length > 12) trail.shift();
+  if (f.ghost) {
+    for (const [back, alpha] of [[3, 0.12], [6, 0.05]] as const) {
+      const g = trail[trail.length - 1 - back];
+      if (!g || !g.ghost) continue;
+      ctx.save(); ctx.globalAlpha = alpha; drawSprite(ctx, g, t); ctx.restore();
+    }
+  }
   const L = lightFor(clock, f.warm);
   if (!L.wash && !L.rim && L.opacity === 1) { drawSprite(ctx, f, t); return; }
 

@@ -2,6 +2,7 @@ import { Lulu } from '../engine/index.ts';
 import type { Frame, Input } from '../engine/types.ts';
 import { drawLulu } from './render.ts';
 import { drawSunbeam } from './atmosphere.ts';
+import { drawProps, drawRain } from './props-draw.ts';
 import { makeFakeWorld } from './world-fake.ts';
 import { makeTauriWorld } from './world-tauri.ts';
 
@@ -19,7 +20,9 @@ addEventListener('resize', fit); fit();
 
 const lulu = new Lulu({ seed: Date.now() & 0xffff, spawnX: innerWidth * 0.3 });
 let last: Frame | null = null;
-const near = (x: number, y: number) => !!last && last.visible && Math.abs(x - last.pos.x) < 50 && y > last.pos.y - 80 && y < last.pos.y + 8;
+const nearLulu = (x: number, y: number) => !!last && last.visible && Math.abs(x - last.pos.x) < 72 && y > last.pos.y - 115 && y < last.pos.y + 8;
+const nearTrophy = (x: number, y: number) => { const t = last?.props.find((p) => p.kind === 'trophy'); return !!t && Math.abs(x - t.x) < 24 && y > t.y - 30 && y < t.y + 8; };
+const near = (x: number, y: number) => nearLulu(x, y) || nearTrophy(x, y);
 
 // Every src/audio/meow-*.{wav,ogg,mp3,m4a} is bundled; drop in more recordings and they just work.
 const meowUrls = Object.values(import.meta.glob('./audio/meow-*.{wav,ogg,mp3,m4a}', { eager: true, query: '?url', import: 'default' })) as string[];
@@ -38,14 +41,18 @@ let pending: Input = {};
 let pressed: { x: number; y: number } | null = null;
 let dragging = false, justDragged = false;
 const DRAG_PX = 6;
-canvas.addEventListener('mousedown', (e) => { justDragged = false; if (near(e.clientX, e.clientY)) pressed = { x: e.clientX, y: e.clientY }; });
+canvas.addEventListener('mousedown', (e) => { justDragged = false; if (nearLulu(e.clientX, e.clientY)) pressed = { x: e.clientX, y: e.clientY }; });
 addEventListener('mousemove', (e) => {
   if (pressed && !dragging && Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) > DRAG_PX) { dragging = true; justDragged = true; pending.pickUp = true; }
 });
 function release() { if (dragging) pending.drop = true; dragging = false; pressed = null; }
 addEventListener('mouseup', release);
 addEventListener('blur', release);
-canvas.addEventListener('click', (e) => { if (!justDragged && near(e.clientX, e.clientY)) { pending.click = true; tauri?.clicked(); } });
+canvas.addEventListener('click', (e) => {
+  if (justDragged) return;
+  if (nearTrophy(e.clientX, e.clientY)) { pending.trophy = true; return; }
+  if (nearLulu(e.clientX, e.clientY)) { pending.click = true; tauri?.clicked(); }
+});
 canvas.addEventListener('dblclick', (e) => { if (!justDragged) pending.ball = { x: e.clientX, y: 0 }; });
 
 const fake = isTauri ? null : makeFakeWorld(canvas);
@@ -56,18 +63,29 @@ const STILL = new Set(['sit', 'loaf', 'lie', 'sleep', 'groom', 'blink', 'ear', '
 // Settled poses need only 14 fps (breathing and the drifting light are slow); anything with motion gets the full 60.
 const SETTLED = new Set(['sleep', 'loaf', 'lie', 'sit']);
 let interval = 1000 / 60;
+let prevAction = '', hadTrophy = false;
 function frame(now: number) {
   if (now - prev < interval - 2) { requestAnimationFrame(frame); return; }
   const dt = Math.min(0.05, (now - prev) / 1000); prev = now;
   const world = (fake ?? tauri!).world();
   const f = lulu.step(world, pending, dt); pending = {}; last = f;
   if (f.meow) meow();
-  interval = !f.visible ? 250 : SETTLED.has(f.pose) ? 1000 / 14 : STILL.has(f.pose) ? 1000 / 24 : 1000 / 60;
+  if (f.action === 'eyerest' && prevAction !== 'eyerest') tauri?.eyeRestShown();
+  if (f.props.some((p) => p.kind === 'trophy') && !hadTrophy) tauri?.trophyShown();
+  hadTrophy = f.props.some((p) => p.kind === 'trophy'); prevAction = f.action;
+  const lively = f.props.length > 0 || f.rain;           // drifting things need smooth frames
+  interval = !f.visible ? 250 : world.lowBattery ? 100 : SETTLED.has(f.pose) && !lively ? 1000 / 14 : STILL.has(f.pose) && !lively ? 1000 / 24 : 1000 / 60;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, innerWidth, innerHeight);
   const clock = world.clock ?? world.hour;
+  if (!isTauri) for (const w of world.windows) {   // browser harness only: show the fake windows she perches on
+    ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.strokeStyle = 'rgba(60,70,90,0.5)'; ctx.lineWidth = 1;
+    ctx.fillRect(w.x, w.y, w.w, w.h); ctx.strokeRect(w.x, w.y, w.w, w.h);
+  }
   drawSunbeam(ctx, clock, world.screen, f);
+  drawRain(ctx, f, now / 1000, world.screen.h, world.screen.y);
   drawLulu(ctx, f, now / 1000, clock);
+  drawProps(ctx, f, now / 1000);
   if (location.hash === '#debug') { ctx.fillStyle = '#000'; ctx.font = '12px monospace'; ctx.fillText(`${f.pose} / ${f.action} / ${f.mood} on=${f.standingOn} music=${world.music} tv=${!!world.watchingTv} break=${!!world.breakNudge}`, 10, 16); }
   requestAnimationFrame(frame);
 }

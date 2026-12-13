@@ -1,3 +1,4 @@
+mod native;
 mod sys;
 mod tv;
 
@@ -25,16 +26,23 @@ fn audio_playing() -> bool {
     false
 }
 
-/// One JSON snapshot: input idle times and the app windows (macOS only; empty elsewhere).
+/// One JSON snapshot: input idle times and the app windows. Read natively (no helper process), so the page
+/// can ask often enough to ride a window that is being dragged.
 #[tauri::command(async)]
 fn sys_info() -> String {
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(out) = std::process::Command::new("osascript").args(["-l", "JavaScript", "-e", sys::JXA]).output() {
-            return sys::json_line(&String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr));
-        }
-    }
-    String::new()
+    native::snapshot().to_string()
+}
+
+/// The primary mouse button is held down (used to notice something being dragged over her).
+#[tauri::command]
+fn mouse_down() -> bool {
+    native::mouse_down()
+}
+
+/// `{"pct":18,"ac":false}` for a laptop battery, or an empty string on a desktop.
+#[tauri::command(async)]
+fn battery() -> String {
+    native::battery().map(|(pct, ac)| serde_json::json!({ "pct": pct, "ac": ac }).to_string()).unwrap_or_default()
 }
 
 /// "See her at...": jump her day to a chosen time so anyone can watch each behaviour without waiting for the hour.
@@ -61,13 +69,13 @@ fn toggle(app: &AppHandle) {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![audio_playing, sys_info, tv::tv_state, tv::tv_break])
+        .invoke_handler(tauri::generate_handler![audio_playing, sys_info, mouse_down, battery, tv::tv_state, tv::tv_break])
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        toggle(app);
+                        if shortcut.key == Code::KeyY { let _ = app.emit("lulu-laser", ()); } else { toggle(app); }
                     }
                 })
                 .build(),
@@ -80,6 +88,7 @@ fn main() {
             // Ctrl+Option+L (Ctrl+Alt+L on Windows) hides or shows her (handy when presenting). It avoids the
             // Cmd+Shift+L that Safari and Xcode use. If another app owns it, carry on without.
             let _ = app.global_shortcut().register(Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyL));
+            let _ = app.global_shortcut().register(Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyY));
             let hint = if cfg!(target_os = "macos") { "Ctrl+Option+L" } else { "Ctrl+Alt+L" };
 
             let toggle_item = MenuItem::with_id(app, "toggle", format!("Hide / show Lulu   ({hint})"), true, None::<&str>)?;
@@ -93,7 +102,15 @@ fn main() {
                 .collect::<Result<_, _>>()?;
             let time_refs: Vec<&dyn tauri::menu::IsMenuItem<_>> = time_items.iter().map(|i| i as &dyn tauri::menu::IsMenuItem<_>).collect();
             let times_menu = Submenu::with_items(app, "See her at...", true, &time_refs)?;
-            let menu = Menu::with_items(app, &[&toggle_item, &times_menu, &login_item, &sep, &quit])?;
+            let yarn_item = MenuItem::with_id(app, "laser", format!("Yarn mode, 15 s   ({})", if cfg!(target_os = "macos") { "Ctrl+Option+Y" } else { "Ctrl+Alt+Y" }), true, None::<&str>)?;
+            let rain_item = CheckMenuItem::with_id(app, "rain", "Rainy-day mood", true, false, None::<&str>)?;
+            let focus_menu = Submenu::with_items(app, "Focus timer", true, &[
+                &MenuItem::with_id(app, "focus:25", "25 minutes", true, None::<&str>)?,
+                &MenuItem::with_id(app, "focus:50", "50 minutes", true, None::<&str>)?,
+                &MenuItem::with_id(app, "focus:0", "Stop", true, None::<&str>)?,
+            ])?;
+            let eye_item = CheckMenuItem::with_id(app, "eye", "Eye-rest mirror (20-20-20)", true, true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&toggle_item, &yarn_item, &rain_item, &focus_menu, &eye_item, &times_menu, &login_item, &sep, &quit])?;
             // Only when the TV dashboard is on this computer.
             let buddy_item = CheckMenuItem::with_id(app, "tv_buddy", "Break buddy (suggest a break)", true, tv::buddy_on(app.handle()), None::<&str>)?;
             if tv::available() {
@@ -103,6 +120,8 @@ fn main() {
             }
             let buddy_ref = buddy_item.clone();
             let login_ref = login_item.clone();
+            let rain_ref = rain_item.clone();
+            let eye_ref = eye_item.clone();
             let time_items_ref = time_items.clone();
             // macOS: a cat-head silhouette that the menu bar tints for light/dark. Elsewhere: the app icon.
             let silhouette = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
@@ -112,6 +131,10 @@ fn main() {
                 .on_menu_event(move |app, ev| match ev.id().as_ref() {
                     "quit" => app.exit(0),
                     "toggle" => toggle(app),
+                    "laser" => { let _ = app.emit("lulu-laser", ()); }
+                    "rain" => { let _ = app.emit("lulu-rain", rain_ref.is_checked().unwrap_or(false)); }
+                    "eye" => { let _ = app.emit("lulu-eye", eye_ref.is_checked().unwrap_or(true)); }
+                    id if id.starts_with("focus:") => { let _ = app.emit("lulu-focus", id.trim_start_matches("focus:").parse::<u32>().unwrap_or(0)); }
                     "tv_open" => tv::send("open"),
                     "tv_surf" => tv::send("tune"),
                     "tv_buddy" => tv::set_buddy(app, buddy_ref.is_checked().unwrap_or(false)),

@@ -12,15 +12,19 @@ v1 sleep windows, wind-down, deep sleep, wake-on-poke, sunbeam seeking, shadows/
 Nap delay shortened to 60 s idle (30 s at night) (`engine/lulu.ts`, decide()).
 v2 batch 1 (commit 016572a): late-night vigil, morning greeting, petting (+4s/6s breath), slow-blink exchange, edge-tracking + head tilt, edge-peeking, focus-hop bridge (brace, jump tangent angle, land), window-close rescue + groom, narrow-ledge slow + sway, fullscreen-exit reveal. New Frame fields: tilt, peek, petting, balance, jumpAngle.
 
-## Unstarted (from v2.md)
-- Zoomies: cubic ease/skid, freeze beat then jump, ghost trail (12%/5%).
-- Carry: damped pendulum from mouse velocity (currently fixed sway), fall-land-tail on release.
-- Playful ambush: spec is 45 s still cursor, haunch wiggle, stalk with walk, pounce, trot off (current: 25 s, crouch, pounce).
-- Laser/yarn mode (tray toggle), paper airplane.
-- Atmosphere props: fireflies/motes, autumn leaf, winter snow on head, spring butterfly, rain mode (tray toggle).
-- Wellbeing: 20-20-20 mirror in spec form (45 min, walk to window top-centre, stretch+yawn, watch; current break buddy is 50 min and trots to cursor), Pomodoro 25/50 tray timer, flow sparkle, low-battery sleep + 10 fps, drag-over paper ball, cat trophy.
-- Audio: Web Audio purr + paw thump, ducking/auto-mute, tray master volume / silent / quiet hours, replace meow clips with CC0 (check CREDITS.md; remove any CC BY-NC).
-- Rust: battery, Windows window bounds/idle/audio/fullscreen, live window drag deltas, tray controls.
+v2 batch 2 (uncommitted): zoomies (cubic 0.3 s ease-in, `skid` 18 px with forward tilt, 1.2 s `freeze` + ear, hop to a nearby window or second dash, ghost trail 12%/5% via `Frame.ghost`); carry damped pendulum (`Frame.swing`, pivot at the scruff, fall -> land -> tail on drop); ambush (45 s still pointer, `ambush` wiggle, `stalk`, pounce 55 px beside the cursor, trot off; cancelled if the pointer moves). Zoom/skid frames are exempt from the acceleration test on purpose.
+
+v2 batch 3 (uncommitted): everything in the spec except audio.
+- `engine/props.ts`: fireflies (18-21h, 1-4h), autumn leaf (bat), winter snow on her head, spring butterfly (sleeping), paper airplane (bat when in reach), paper ball (drag-over), trophy (hour away, every 3 days, click clears), flow sparkle, yarn trail. Frame carries `props`, `rain`, `dry`.
+- Behaviours in `engine/lulu.ts`: yarn mode chase (hops between windows), rain shelter under a window, focus timer (loaf, then stand/stretch/tail), 20-20-20 (stretch, yawn, watch at window top-centre), low battery (yawn, sleep, 10 fps).
+- Native: `src-tauri/src/native.rs` reads idle, windows, mouse button, battery with no helper process (macOS CoreGraphics; Windows via windows-sys, type-checked only). Window list polls every 250 ms so she rides a dragged window. Tray: yarn mode (Ctrl+Option+Y), rain, focus timer 25/50/stop, eye-rest toggle.
+- Browser harness keys (npm run dev): l yarn, r rain, f focus, g focus done, e eye-rest, k low battery, d drag, n month, o trophy, y flow, w fake windows, a swap active window.
+
+## Not done
+- Audio (all of section 8): purr, thump, ducking, tray volume/silent/quiet hours, CC0 meow replacement (check CREDITS.md for CC BY-NC).
+- Windows: system audio playing, typing detection (key idle), and a real run (only the native module was type-checked; the full build needs a Windows machine or CI).
+- Modifier-key trigger for yarn mode (the tray item and Ctrl+Option+Y exist).
+- Jumps over 520 px are refused, so on a tall screen she cannot hop from the floor to a high window.
 
 ## Caveats to check by eye
 - Slow blink uses the `blink` pose (sit with closed eyes); during petting it may jump from loaf.

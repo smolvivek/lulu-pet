@@ -1877,12 +1877,14 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "lulu"
 version = "0.1.2"
 dependencies = [
+ "core-foundation",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
  "tauri-plugin-global-shortcut",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

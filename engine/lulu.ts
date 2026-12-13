@@ -1,8 +1,10 @@
 import type { Frame, Input, Pose, Surface, Vec, WinRect, World } from './types.ts';
 import { mulberry32 } from './rng.ts';
 import { beamXAt, schedule, sunbeam, zoomiesHour } from './clock.ts';
+import { Props, dryZones, type Me } from './props.ts';
 
-const SPEED = { walk: 42, trot: 120, run: 280, zoom: 430, pounce: 380 };
+const SKID_PX = 18;
+const SPEED = { walk: 58, trot: 135, run: 280, zoom: 430, pounce: 380 };
 const GRAVITY = 1500;
 const MIN_PERCH_W = 140;
 const EDGE = 18;
@@ -24,6 +26,14 @@ interface Action {
   endless?: boolean;
   /** keeps running through the idle table without being counted as an idle repeat */
   system?: boolean;
+  /** a jump that carries zoomies speed: leaves afterimages */
+  ghost?: boolean;
+  /** keep facing this x while the action runs (watching something) */
+  faceX?: number;
+  /** run once, `at` seconds into the action */
+  fire?: { at: number; fn: () => void; done?: boolean };
+  /** run when the action finishes on its own */
+  onEnd?: () => void;
 }
 
 interface IdleDef {
@@ -37,22 +47,22 @@ interface IdleDef {
 }
 
 const IDLE: IdleDef[] = [
-  { name: 'sit', pose: 'sit', dur: [3, 7], w: 3, still: true },
-  { name: 'loaf', pose: 'loaf', dur: [6, 14], w: 3, still: true },
-  { name: 'blink', pose: 'blink', dur: [1.2, 1.6], w: 4, still: true },
+  { name: 'sit', pose: 'sit', dur: [2, 5], w: 2, still: true },
+  { name: 'loaf', pose: 'loaf', dur: [5, 10], w: 1.5, still: true },
+  { name: 'blink', pose: 'blink', dur: [1.2, 1.6], w: 2, still: true },
   { name: 'tail', pose: 'tail', dur: [1.4, 2], w: 2 },
   { name: 'ear', pose: 'ear', dur: [0.8, 1.2], w: 2 },
   { name: 'groom', pose: 'groom', dur: [4, 7], w: 2 },
   { name: 'stretch', pose: 'stretch', dur: [2.6, 3.2], w: 1, cd: 60 },
   { name: 'yawn', pose: 'yawn', dur: [1.8, 2.4], w: 1, cd: 90 },
   { name: 'lie', pose: 'lie', dur: [6, 14], w: 1, still: true },
-  { name: 'walk', pose: 'walk', move: 'walk', w: 2 },
-  { name: 'trot', pose: 'trot', move: 'trot', w: 1, cd: 30 },
+  { name: 'walk', pose: 'walk', move: 'walk', w: 10 },
+  { name: 'trot', pose: 'trot', move: 'trot', w: 3, cd: 12 },
 ];
 
 const INTERRUPTIBLE = new Set([
   'sit', 'loaf', 'blink', 'tail', 'ear', 'groom', 'walk', 'trot', 'lie', 'listen', 'watch', 'stretch', 'yawn', 'tv', 'nudge',
-  'vigil', 'slowblink', 'peek', 'track',
+  'vigil', 'slowblink', 'peek', 'track', 'ambush', 'stalk', 'focus', 'shelter', 'planewatch', 'motewatch', 'dotwatch',
 ]);
 
 const NARROW_LEDGE = 250;
@@ -109,6 +119,7 @@ export class Lulu {
   private greeted = false;
   private cursorPrev: Vec | null = null;
   private cursorSpeed = 0;
+  private cursorVx = 0;
   private petRev = 0;
   private petDir = 0;
   private petX = 0;
@@ -121,10 +132,22 @@ export class Lulu {
   private prevFocus: number | null | undefined = undefined;
   /** hidden behind a fullscreen app, waiting at the top of the screen for it to end */
   private waiting = false;
+  // v2 batch 2: carry pendulum and the zoomies skid
+  private props: Props;
+  private prevPomo: World['focus'] | undefined = undefined;
+  private prevLaser = false;
+  private dragT = 0;
+  private prevIdle2 = 0;
+  private bflyDone = false;
+  private swing = 0;
+  private swingV = 0;
+  private skidV = 0;
+  private skidDir: 1 | -1 = 1;
 
   constructor(opts: LuluOptions = {}) {
     this.opts = opts;
     this.rng = mulberry32(opts.seed ?? 1);
+    this.props = new Props(mulberry32((opts.seed ?? 1) ^ 0x5bd1e995));
   }
 
   step(w: World, input: Input, dt: number): Frame {
@@ -163,9 +186,17 @@ export class Lulu {
     this.watchGreeting();
     this.watchCursor(dt);
     this.watchFocusHop();
+    this.watchPrey();
+    this.watchWellbeing();
+    this.watchLaser();
+    this.watchDrag(dt);
+    this.watchReturn();
+    this.watchProps();
+    this.props.step(w, dt, this.me(), this.floorY(), this.clock());
 
     if (this.action.name === 'carried') {
-      this.pos = { x: w.cursor.x, y: w.cursor.y + 62 }; // scruff of the neck at the cursor
+      this.pos = { x: w.cursor.x, y: w.cursor.y + 90 }; // scruff of the neck at the cursor
+      this.pendulum(this.cursorVx, dt);
       this.on = null;
       this.vy = 0;
       this.actionT += dt;
@@ -174,6 +205,7 @@ export class Lulu {
       return this.frame();
     }
 
+    if (this.swing !== 0) { this.swing += (0 - this.swing) * Math.min(1, dt * 5); if (Math.abs(this.swing) < 1e-3) this.swing = 0; this.swingV = 0; }
     this.ride();
     this.airborne(dt);
     this.hopAwayCheck(dt);
@@ -181,6 +213,7 @@ export class Lulu {
     this.actionT += dt;
     this.runAction(dt);
     if (this.done || (!this.action.endless && this.actionT >= this.action.dur)) {
+      this.action.onEnd?.();
       this.beginAction(this.nextAction());
     }
     this.clampToScreen();
@@ -200,7 +233,19 @@ export class Lulu {
     const dx = w.cursor.x - this.pos.x;
     const want = typeof this.on === 'number' && (p === 'sit' || p === 'watch') && Math.abs(dx) > 60 && Math.abs(dx) < 1200
       ? Math.sign(dx) * 0.07 : 0;
-    this.tilt += (want - this.tilt) * Math.min(1, dt * 2.5);
+    let target = want;
+    const pl = this.props.plane;
+    const n = this.action.name;
+    // Watching something in the air: the side-on stand drawing, chin lifted toward it (the 'watch' drawing
+    // looks straight out of the screen, which reads as staring at the user).
+    let eye: { x: number; y: number } | null = null;
+    if (pl && (n === 'planewatch' || n === 'planefall')) eye = pl;
+    else if (n === 'motewatch') eye = this.props.nearestMote({ pos: this.pos, facing: this.facing, surfaceY: this.pos.y, loafing: false, sleeping: false }, 900);
+    if (eye) {
+      const el = Math.atan2(this.pos.y - 40 - eye.y, Math.max(60, Math.abs(eye.x - this.pos.x)));
+      target = -this.facing * clamp(el * 0.45, -0.05, 0.3);
+    }
+    this.tilt += (target - this.tilt) * Math.min(1, dt * (target === want ? 2.5 : 5));
   }
 
   // ---------------------------------------------------------------- setup
@@ -281,7 +326,13 @@ export class Lulu {
     } else if (input.drop && this.action.name === 'carried') {
       this.on = null;
       this.vy = 0;
+      this.queue = [this.mk('tail', 'tail', 1.6)];            // dropped: fall, land, an annoyed tail flick
       this.startNow({ name: 'fall', pose: 'fall', dur: Infinity, endless: true, system: true });
+    }
+    if (input.trophy && this.props.trophy) {
+      this.props.clearTrophy();
+      this.meow = true;                                         // a happy chirp
+      if (INTERRUPTIBLE.has(this.action.name)) this.startNow(this.mk('tail', 'tail', 1.4, { system: true }));
     }
     if (input.click && this.action.name !== 'carried') {
       this.meow = true;
@@ -293,6 +344,26 @@ export class Lulu {
       } else if (INTERRUPTIBLE.has(this.action.name)) {
         this.startNow(this.mk('ear', 'ear', 0.7, { system: true }));
       }
+    }
+  }
+
+  /** Damped pendulum about the scruff: it swings away from the direction of travel and settles when she is held still. */
+  private pendulum(vx: number, dt: number) {
+    const target = clamp(-vx / 2200, -0.5, 0.5);
+    const K = 70, C = 9;                                    // stiffness and damping: a lively but quickly settling swing
+    const n = Math.max(1, Math.ceil(dt / 0.01)), h = dt / n;
+    for (let i = 0; i < n; i++) {
+      this.swingV += (K * (target - this.swing) - C * this.swingV) * h;
+      this.swing = clamp(this.swing + this.swingV * h, -0.7, 0.7);
+    }
+  }
+
+  /** The pointer moved: the stalk is off. She sits as if nothing happened. */
+  private watchPrey() {
+    const n = this.action.name;
+    if ((n === 'ambush' || n === 'stalk') && (this.w.cursorIdleSec < 1.5 || this.w.typing)) {
+      this.queue = [this.mk('groom', 'groom', 3)];
+      this.startNow(this.mk('sit', 'sit', 1));
     }
   }
 
@@ -374,12 +445,13 @@ export class Lulu {
     const w = this.w, c = w.cursor;
     const prev = this.cursorPrev;
     this.cursorPrev = { x: c.x, y: c.y };
+    this.cursorVx = prev && dt > 0 ? (c.x - prev.x) / dt : 0;
     this.cursorSpeed = prev && dt > 0 ? Math.hypot(c.x - prev.x, c.y - prev.y) / dt : 0;
     const name = this.action.name;
     if (this.on === null || name === 'carried' || name === 'sleep' || name === 'reveal') { this.petRev = 0; this.petDir = 0; return; }
 
     // Petting: slow back-and-forth over her body.
-    const inBox = Math.abs(c.x - this.pos.x) < 55 && c.y > this.pos.y - 85 && c.y < this.pos.y + 8;
+    const inBox = Math.abs(c.x - this.pos.x) < 80 && c.y > this.pos.y - 122 && c.y < this.pos.y + 8;
     if (!inBox) { this.petRev = 0; this.petDir = 0; }
     else if (this.cursorSpeed < 450) {
       if (w.t - this.petLast > 1.6 && w.t > this.petUntil) { this.petRev = 0; this.petDir = 0; }
@@ -406,7 +478,7 @@ export class Lulu {
     // Slow-blink exchange: the cursor rests near her for five seconds while she sits or watches.
     if ((this.action.pose === 'sit' || this.action.pose === 'watch') && INTERRUPTIBLE.has(name) && name !== 'slowblink'
       && w.cursorIdleSec >= 5 && w.t > this.petUntil && this.cdOk('slowblink')
-      && Math.hypot(c.x - this.pos.x, c.y - (this.pos.y - 30)) < 130) {
+      && Math.hypot(c.x - this.pos.x, c.y - (this.pos.y - 43)) < 185) {
       this.cd.slowblink = w.t + 60;
       this.facing = c.x >= this.pos.x ? 1 : -1;
       this.queue = [this.mk('loaf', 'loaf', this.range(5, 9))];
@@ -422,7 +494,7 @@ export class Lulu {
     this.prevFocus = f;
     if (f === null || f === this.on || this.on === null) return;
     if (!INTERRUPTIBLE.has(this.action.name) || w.reduceMotion || w.typing) return;
-    const sched = schedule(this.clock());
+    const sched = this.sched();
     if (sched.inWindow || sched.windDown) return;
     const win = w.windows.find((v) => v.id === f);
     if (!win || !this.perchable(win)) return;
@@ -516,7 +588,7 @@ export class Lulu {
 
   private hopAwayCheck(dt: number) {
     const w = this.w;
-    const near = Math.hypot(w.cursor.x - this.pos.x, w.cursor.y - (this.pos.y - 30)) < 70;
+    const near = Math.hypot(w.cursor.x - this.pos.x, w.cursor.y - (this.pos.y - 43)) < 100;
     this.nearT = near && w.cursorIdleSec < 0.4 && this.cursorSpeed > 300 ? this.nearT + dt : 0;
     // While she is asking you to take a break she stays put, so you can click her.
     if (!w.breakNudge && this.nearT > 1.2 && INTERRUPTIBLE.has(this.action.name) && this.cdOk('hop') && this.on !== null) {
@@ -559,7 +631,7 @@ export class Lulu {
   /** Per-frame sleep bookkeeping: schedule changes, who wakes whom. */
   private sleepCycle(dt: number) {
     const w = this.w;
-    const sched = schedule(this.clock());
+    const sched = this.sched();
     if (!sched.inWindow && !sched.windDown) this.settled = false;
     const act = this.action.name;
 
@@ -579,12 +651,12 @@ export class Lulu {
     const focusChanged = w.activeWindow !== this.prevActive;
     this.prevActive = w.activeWindow;
     if (act === 'nap') {
-      const close = Math.hypot(w.cursor.x - this.pos.x, w.cursor.y - (this.pos.y - 30)) < 80;
+      const close = Math.hypot(w.cursor.x - this.pos.x, w.cursor.y - (this.pos.y - 43)) < 115;
       if (w.userIdleSec < 2 || w.typing || close || focusChanged) this.wakeNap();
     }
     // Sunbeam doze: content with typing nearby, but she gets up for the cursor, and when the light moves on.
     if (act === 'sunnap') {
-      const close = Math.hypot(w.cursor.x - this.pos.x, w.cursor.y - (this.pos.y - 30)) < 80 && w.cursorIdleSec < 0.5;
+      const close = Math.hypot(w.cursor.x - this.pos.x, w.cursor.y - (this.pos.y - 43)) < 115 && w.cursorIdleSec < 0.5;
       const b = this.beam();
       const spot = this.beamSpot();
       const away = !b.active || spot === null || Math.abs(this.pos.x - spot) > b.width * 0.55;
@@ -629,11 +701,17 @@ export class Lulu {
 
   /** Wind-down before a window, and settling inside one. Returns null when it is not sleep time. */
   private sleepy(): Action | null {
-    const sched = schedule(this.clock());
+    const sched = this.sched();
     if (!sched.inWindow && !sched.windDown) return null;
     const bed = (): Action[] => sched.inWindow
       ? [{ name: 'sleep', pose: 'sleep', dur: Infinity, endless: true }]
       : [];
+    if (this.w.lowBattery && !this.settled) {
+      // Battery low: no routine, just a yawn and down she goes.
+      this.settled = true;
+      this.queue = bed();
+      return this.mk('yawn', 'yawn', 2.2);
+    }
     if (this.settled) {
       // Already played the routine (or just been poked awake): go straight back down.
       if (sched.inWindow) {
@@ -655,6 +733,215 @@ export class Lulu {
       return this.mk('settle', 'walk', 25, { speed: SPEED.walk, targetX: spot, system: true });
     }
     return this.queue.shift()!;
+  }
+
+  // ---------------------------------------------------------------- v2 batch 3: wellbeing, yarn, props
+
+  /** the sleep schedule, with a low battery counting as bedtime whatever the hour */
+  private sched() {
+    const s = schedule(this.clock());
+    return this.w.lowBattery ? { inWindow: true, windDown: false } : s;
+  }
+
+  private me(): Me {
+    const a = this.action;
+    return {
+      pos: this.pos, facing: this.facing, surfaceY: this.pos.y,
+      loafing: a.pose === 'loaf' && this.on !== null && a.name !== 'carried',
+      sleeping: a.name === 'sleep' || a.name === 'nap',
+    };
+  }
+
+  /** Spring to a surface (a window top or the floor) and then carry on with `then`. Null when it is too far to jump. */
+  private hopTo(surface: Surface, y: number, toX: number, then: Action[]): Action | null {
+    if (this.pos.y - y > 520) return null;
+    const [lo, hi] = this.span();
+    const jump = this.mk('jump', 'jump', JUMP_TIME, { jumpTo: { x: toX, y, surface }, mood: 'playful', system: true });
+    const gap = toX - this.pos.x;
+    if (Math.abs(gap) > 420) {
+      this.queue = [this.mk('brace', 'crouch', 0.25, { system: true }), jump, ...then];
+      return this.mk('approach', 'trot', 12, { speed: SPEED.trot, targetX: clamp(toX - Math.sign(gap) * 300, lo, hi), system: true });
+    }
+    this.queue = [jump, ...then];
+    return this.mk('brace', 'crouch', 0.25, { system: true });
+  }
+
+  private canAct(): boolean {
+    const n = this.action.name;
+    return (INTERRUPTIBLE.has(n) || n === 'nap' || n === 'sunnap') && !this.sched().inWindow && !this.sched().windDown;
+  }
+
+  /** The focus timer, and the 20-20-20 mirror. */
+  private watchWellbeing() {
+    const w = this.w, now = w.t;
+    if (this.prevPomo !== w.focus) {
+      const was = this.prevPomo;
+      this.prevPomo = w.focus;
+      if (w.focus === 'running' && this.canAct()) { this.queue = []; this.startNow(this.mk('ear', 'ear', 0.5, { system: true })); }
+      if (w.focus === 'done' && was === 'running' && (this.canAct() || this.action.name === 'focus')) {
+        // the timer is up: she stands, stretches, flicks her tail
+        this.queue = [this.mk('stretch', 'stretch', 2.8, { system: true }), this.mk('tail', 'tail', 1.6, { system: true }), this.mk('sit', 'sit', 3)];
+        this.startNow(this.mk('stand', 'stand', 0.8, { system: true }));
+      }
+    }
+    // 45 minutes of unbroken work: she walks to the top-centre of the window, stretches, yawns, and looks at you.
+    if (w.eyeRest && this.cdOk('eye') && this.canAct() && !w.breakNudge && this.on !== null && w.focus !== 'running') {
+      const win = w.activeWindow !== null ? w.windows.find((v) => v.id === w.activeWindow) : undefined;
+      if (!win || !this.perchable(win)) return;
+      this.cd.eye = now + 900;
+      const cx = clamp(win.x + win.w / 2, win.x + EDGE + 10, win.x + win.w - EDGE - 10);
+      const chain = [
+        this.mk('eyerest', 'stretch', 2.8, { system: true }),
+        this.mk('eyeyawn', 'yawn', 2.2, { system: true }),
+        this.mk('eyewatch', 'watch', 8, { system: true }),
+      ];
+      if (this.on === win.id) {
+        if (Math.abs(cx - this.pos.x) > 25) {
+          this.queue = chain;
+          this.startNow(this.mk('eyewalk', 'walk', 40, { speed: SPEED.walk, targetX: cx, system: true }));
+        } else { this.queue = chain.slice(1); this.startNow(chain[0]!); }
+      } else {
+        const first = this.hopTo(win.id, win.y, cx, chain);
+        if (first) this.startNow(first);
+      }
+    }
+  }
+
+  /** Yarn mode starts: she perks up and the chase is on. */
+  private watchLaser() {
+    const on = !!this.w.laser;
+    if (on && !this.prevLaser && this.canAct()) { this.queue = []; this.startNow(this.mk('ear', 'ear', 0.4, { system: true })); }
+    this.prevLaser = on;
+  }
+
+  /** Where the dot is, as a surface she can stand on: the one that puts it about a cat's height above her feet. */
+  private dotSurface(): { s: Surface; y: number } {
+    const c = this.w.cursor;
+    let best: { s: Surface; y: number } = { s: 'floor', y: this.floorY() };
+    const score = (s: Surface, y: number) => Math.abs(c.y - 70 - y) - (s === this.on ? 40 : 0);
+    let bs = score('floor', best.y);
+    for (const win of this.w.windows) {
+      if (!this.perchable(win) || c.x < win.x + EDGE || c.x > win.x + win.w - EDGE) continue;
+      const sc = score(win.id, win.y);
+      if (sc < bs) { bs = sc; best = { s: win.id, y: win.y }; }
+    }
+    return best;
+  }
+
+  private chaseDot(): Action | null {
+    const w = this.w, c = w.cursor, now = w.t;
+    const tgt = this.dotSurface();
+    if (tgt.s !== this.on) {
+      const toX = tgt.s === 'floor' ? clamp(c.x, w.screen.x + EDGE, w.screen.x + w.screen.w - EDGE)
+        : (() => { const win = w.windows.find((v) => v.id === tgt.s)!; return clamp(c.x, win.x + EDGE + 10, win.x + win.w - EDGE - 10); })();
+      const first = this.hopTo(tgt.s, tgt.y, toX, []);
+      if (first) return first;
+    }
+    const [lo, hi] = this.span();
+    const dx = c.x - this.pos.x;
+    if (Math.abs(dx) < 120) {
+      if (this.cdOk('dot')) {
+        this.cd.dot = now + 2.2;
+        const dir: 1 | -1 = dx >= 0 ? 1 : -1;
+        this.queue = [
+          this.mk('pounce', 'pounce', 3, { speed: SPEED.pounce, targetX: clamp(c.x, lo, hi), mood: 'playful' }),
+          this.mk('sit', 'sit', 0.35, { mood: 'playful' }),
+        ];
+        return this.mk('dotstalk', 'crouch', 0.4, { mood: 'playful', faceX: this.pos.x + dir * 10 });
+      }
+      return this.mk('dotwatch', 'stand', 0.4, { mood: 'playful', faceX: c.x });
+    }
+    return this.mk('chase', 'run', 0.7, { speed: SPEED.run * 0.9, targetX: clamp(c.x, lo, hi), mood: 'playful' });
+  }
+
+  /** Something dragged over her (not dropped): she bats it, and a little paper ball rolls away. */
+  private watchDrag(dt: number) {
+    const w = this.w;
+    const over = !!w.dragging && Math.abs(w.cursor.x - this.pos.x) < 120 && w.cursor.y > this.pos.y - 150 && w.cursor.y < this.pos.y + 30;
+    this.dragT = over ? this.dragT + dt : 0;
+    if (this.dragT > 0.5 && this.cdOk('ball') && this.on !== null && this.canAct()) {
+      this.cd.ball = w.t + 20;
+      this.dragT = 0;
+      const dir: 1 | -1 = w.cursor.x >= this.pos.x ? 1 : -1;
+      this.facing = dir;
+      const [lo, hi] = this.span();
+      const x = this.pos.x + dir * 36, y = this.pos.y;
+      this.queue = [this.mk('ballwatch', 'stand', 2.6, { system: true })];
+      this.startNow(this.mk('ballbat', 'pounce', 0.5, { system: true, mood: 'playful', fire: { at: 0.2, fn: () => this.props.rollBall(x, y, dir, lo, hi) } }));
+    }
+  }
+
+  /** Back after an hour or more away: now and then she has left you something on the ledge. */
+  private watchReturn() {
+    const w = this.w;
+    const back = this.prevIdle2 >= 3600 && w.userIdleSec < 2;
+    this.prevIdle2 = w.userIdleSec;
+    if (!back || !w.trophyOk || this.props.trophy || this.on === null || this.action.name === 'sleep') return;
+    const [lo, hi] = this.span();
+    const x = clamp(this.pos.x + this.facing * 78, lo, hi);
+    const winX = typeof this.on === 'number' ? (w.windows.find((v) => v.id === this.on)?.x ?? 0) : 0;
+    this.props.placeTrophy(x, this.pos.y, this.on, winX);
+    const after = [this.mk('proud', 'sit', 3.6, { system: true, faceX: x }), this.mk('tail', 'tail', 1.8, { system: true })];
+    if (this.action.name === 'nap' || this.action.name === 'sunnap') { this.wakeNap(); this.queue.push(...after); }
+    else if (this.action.name === 'greet') this.queue.push(...after);   // after the morning hello
+    else if (INTERRUPTIBLE.has(this.action.name)) { this.queue = after; this.startNow(this.mk('ear', 'ear', 0.6, { system: true })); }
+  }
+
+  /** The airplane catches her eye; a butterfly lands on a sleeping nose. */
+  private watchProps() {
+    const w = this.w, now = w.t, a = this.action;
+    const me = this.me();
+    // airplane
+    const pl = this.props.plane;
+    if (pl && pl.batted === null && !w.laser && this.v < 8 && this.on !== null && this.canAct() && a.name !== 'planewatch' && a.name !== 'bat' && a.name !== 'planefall'
+      && this.cdOk('planewatch') && this.props.planeNear(me)) {
+      this.cd.planewatch = now + 40;
+      this.queue = [];
+      this.startNow(this.mk('planewatch', 'stand', 14, { system: true }));
+    }
+    if (a.name === 'planewatch') {
+      if (!pl || pl.batted !== null || w.laser) { this.queue = []; this.startNow(this.mk('tail', 'tail', 1.4, { system: true })); }
+      else {
+        this.facing = pl.x >= this.pos.x ? 1 : -1;
+        if (pl.y >= this.pos.y - 240 && Math.abs(pl.x - this.pos.x) < 150 && this.cdOk('bat')) {
+          this.cd.bat = now + 60;
+          this.queue = [this.mk('land', 'land', 0.4, { system: true }), this.mk('planefall', 'stand', 2.6, { system: true }), this.mk('tail', 'tail', 1.6, { system: true }), this.mk('sit', 'sit', 2.5)];
+          this.startNow(this.mk('bat', 'jump', 0.7, { system: true, mood: 'playful', fire: { at: 0.32, fn: () => this.props.batPlane(this.facing) } }));
+        }
+      }
+    }
+    // she follows the knocked plane down with her eyes
+    if (a.name === 'planefall' && pl) this.facing = pl.x >= this.pos.x ? 1 : -1;
+    // butterfly on her nose: ear twitch, blink, watch, then back to sleep
+    const bf = this.props.butterfly;
+    if (!bf) this.bflyDone = false;
+    else if (bf.state === 'perch' && bf.t > 1.2 && !this.bflyDone && (a.name === 'sleep' || a.name === 'nap')) {
+      this.bflyDone = true;
+      const resume = this.action;
+      this.queue = [this.mk('bflyblink', 'blink', 1.4, { system: true }), this.mk('bflywatch', 'watch', 3.5, { system: true }), resume];
+      this.startNow(this.mk('ear', 'ear', 0.7, { system: true }));
+    }
+  }
+
+  /** A dry spot: the floor under a window that hangs well above it. Null when there is none. */
+  private shelter(): Action | null {
+    const w = this.w, floor = this.floorY();
+    let best: { x: number; d: number } | null = null;
+    for (const win of w.windows) {
+      const gap = floor - (win.y + win.h);
+      if (gap < 75 || win.w < 160) continue;
+      const lo = win.x + 50, hi = win.x + win.w - 50;
+      const x = clamp(this.pos.x, lo, hi);
+      const d = Math.abs(x - this.pos.x) + (this.on === 'floor' ? 0 : 300);
+      if (!this.inNoGo(x) && (!best || d < best.d)) best = { x, d };
+    }
+    if (!best) return null;
+    if (this.on !== 'floor') return this.hopTo('floor', floor, best.x, [this.mk('shelter', 'loaf', this.range(14, 24))]);
+    if (Math.abs(best.x - this.pos.x) > 20) {
+      this.queue = [this.mk('shelter', 'loaf', this.range(14, 24))];
+      return this.mk('seekshelter', 'walk', 30, { speed: SPEED.walk * 1.4, targetX: best.x });
+    }
+    return this.mk('shelter', 'loaf', this.range(14, 24));
   }
 
   private cdOk(name: string) {
@@ -686,7 +973,7 @@ export class Lulu {
     const p = this.action.pose;
     if (p !== 'walk' && p !== 'trot' && p !== 'run') return p;
     if (this.v < 6) return 'stand';
-    return this.v < 75 ? 'walk' : this.v < 210 ? 'trot' : 'run';
+    return this.v < 95 ? 'walk' : this.v < 215 ? 'trot' : 'run';
   }
 
   private narrow(): boolean {
@@ -713,6 +1000,11 @@ export class Lulu {
       petting: a.name.startsWith('pet'),
       balance: this.narrow() && this.v > 6,
       jumpAngle: this.jumpAngle(),
+      swing: this.action.name === 'carried' || this.action.name === 'fall' ? this.swing : 0,
+      props: this.props.out(this.w, this.me(), { flow: !!this.w.flow }),
+      rain: !!this.w.rain,
+      dry: this.w.rain ? dryZones(this.w, this.floorY()) : [],
+      ghost: this.action.name === 'zoom' ? this.v > 300 : !!this.action.ghost && !!this.action.jumpTo,
       pos: { ...this.pos },
       facing: this.facing,
       pose: this.gaitPose(),
@@ -757,6 +1049,14 @@ export class Lulu {
 
   private runAction(dt: number) {
     const a = this.action;
+    if (a.faceX !== undefined) this.facing = a.faceX >= this.pos.x ? 1 : -1;
+    if (a.fire && !a.fire.done && this.actionT >= a.fire.at) { a.fire.done = true; a.fire.fn(); }
+    if (a.name === 'bat' || a.name === 'ballbat') {
+      // a leap in place: up and back down onto the same ledge
+      const k = clamp(this.actionT / a.dur, 0, 1);
+      this.pos.y -= (a.name === 'bat' ? 95 : 24) * 4 * k * (1 - k);
+      return;
+    }
     if (a.jumpTo && a.from) {
       const k = clamp(this.actionT / JUMP_TIME, 0, 1);
       this.pos.x = a.from.x + (a.jumpTo.x - a.from.x) * k;
@@ -771,6 +1071,14 @@ export class Lulu {
       }
       return;
     }
+    if (a.name === 'skid') {
+      // slam on the brakes: a short slide, tilted forward, easing out
+      if (!a.from) { a.from = { ...this.pos }; a.dur = clamp((2 * SKID_PX) / Math.max(this.skidV, 100), 0.12, 0.3); }
+      const k = clamp(this.actionT / a.dur, 0, 1);
+      this.pos.x = a.from.x + this.skidDir * SKID_PX * (1 - (1 - k) * (1 - k));
+      this.v = 0;
+      return;
+    }
     if (a.targetX !== undefined && a.speed) {
       const [lo, hi] = this.span();
       const target = clamp(a.targetX, lo, hi);
@@ -780,12 +1088,22 @@ export class Lulu {
       // Ease in and out: a cat gathers speed, and she brakes before the spot rather than stopping dead.
       const spd = a.speed * (this.narrow() ? 0.75 : 1);   // a narrow ledge: careful steps
       const accel = spd / 0.45, brake = spd / 0.55;
+      const zoom = a.name === 'zoom';
       let vGoal = Math.min(spd, Math.max(Math.sqrt(2 * 0.55 * brake * dist), 10));
+      if (zoom) vGoal = Math.min(spd, Math.max(170, Math.sqrt(2 * 1200 * Math.max(0, dist - SKID_PX))));
       if (want !== this.vdir && this.v > 15) vGoal = 0;          // turning around: slow down first
       else { this.vdir = want; this.facing = want; }
-      this.v = this.v < vGoal ? Math.min(vGoal, this.v + accel * dt) : Math.max(vGoal, this.v - brake * dt);
+      if (zoom) {
+        // cubic ease-in over 0.3 s, then a hard brake into the skid
+        const ramp = Math.pow(clamp(this.actionT / 0.3, 0, 1), 3);
+        this.v = this.v > vGoal ? Math.max(vGoal, this.v - 1200 * dt) : Math.min(vGoal, Math.max(spd * ramp, this.v));
+      } else this.v = this.v < vGoal ? Math.min(vGoal, this.v + accel * dt) : Math.max(vGoal, this.v - brake * dt);
       const step = this.v * dt;
-      if (dist <= Math.max(step, 1.5)) {
+      if (zoom && dist <= SKID_PX + step) {
+        this.skidV = this.v; this.skidDir = this.vdir;          // hand the speed to the skid that follows
+        this.v = 0;
+        this.done = true;
+      } else if (dist <= Math.max(step, 1.5)) {
         this.pos.x = target;
         this.v = 0;
         this.done = true;
@@ -818,6 +1136,19 @@ export class Lulu {
     return null;
   }
 
+  /** A neighbouring window she can spring to from x, if there is one in reach. */
+  private zoomHop(x: number): Action | null {
+    let best: { win: WinRect; toX: number; d: number } | null = null;
+    for (const win of this.w.windows) {
+      if (win.id === this.on || !this.perchable(win)) continue;
+      const toX = clamp(x, win.x + EDGE + 10, win.x + win.w - EDGE - 10);
+      const d = Math.abs(toX - x), rise = this.pos.y - win.y;
+      if (d <= 260 && rise <= 400 && rise >= -400 && (!best || d < best.d)) best = { win, toX, d };
+    }
+    if (!best) return null;
+    return this.mk('jump', 'jump', JUMP_TIME, { jumpTo: { x: best.toX, y: best.win.y, surface: best.win.id }, mood: 'playful', system: true, ghost: true });
+  }
+
   private pickWeighted<T extends { w: number }>(items: T[]): T {
     const total = items.reduce((n, i) => n + i.w, 0);
     let r = this.rng() * total;
@@ -848,7 +1179,7 @@ export class Lulu {
     // Sleep time, or the ten minutes before it.
     const sleepy = this.sleepy();
     if (sleepy) return sleepy;
-    const windingDown = schedule(this.clock()).windDown;
+    const windingDown = this.sched().windDown;
 
     // Being stroked: loaf or lie, with slow blinks and ear twitches, for as long as the strokes go on.
     if (w.t < this.petUntil && this.on !== null) {
@@ -862,8 +1193,35 @@ export class Lulu {
     const company = this.vigil();
     if (company) return company;
 
+    // Yarn mode: the pointer is a dot, and she is after it.
+    if (w.laser && !windingDown) { const c = this.chaseDot(); if (c) return c; }
+
+    // Focus timer: she keeps calm company on the working window.
+    if (w.focus === 'running' && !windingDown) {
+      const win = w.activeWindow !== null ? w.windows.find((v) => v.id === w.activeWindow) : undefined;
+      if (win && this.perchable(win) && this.on !== win.id) {
+        const hop = this.hopTo(win.id, win.y, clamp(this.pos.x, win.x + EDGE + 10, win.x + win.w - EDGE - 10), []);
+        if (hop) return hop;
+      }
+      return this.mk('focus', 'loaf', this.range(14, 24));
+    }
+
+    // Rain: she tucks in under a window's lower edge, where it is dry.
+    if (w.rain && !windingDown && !still) {
+      const shelter = this.shelter();
+      if (shelter) return shelter;
+    }
+
     // The user has gone away: a light nap (loaf or lie) until they are back.
     if (w.userIdleSec >= (night ? 30 : 60)) {
+      // If there is warm light on her ledge she takes her nap in it.
+      const sun = !windingDown ? this.beamSpot() : null;
+      if (sun !== null) {
+        const sunnap: Action = { name: 'sunnap', pose: 'sleep', dur: Infinity, endless: true };
+        if (this.inBeam()) { this.queue = [this.mk('loaf', 'loaf', 2), sunnap]; return this.mk('yawn', 'yawn', 1.8); }
+        this.queue = [this.mk('sit', 'sit', 1.2), this.mk('loaf', 'loaf', 2), sunnap];
+        return this.mk('seek', 'walk', 40, { speed: SPEED.walk * 1.2, targetX: sun });
+      }
       this.queue = [{ name: 'nap', pose: this.rng() < 0.6 ? 'loaf' : 'lie', dur: Infinity, endless: true }];
       return this.mk('yawn', 'yawn', 1.8);
     }
@@ -878,13 +1236,13 @@ export class Lulu {
         this.mk('sit', 'sit', 1.5),
         this.mk('groom', 'groom', this.range(4, 6)),
         this.mk('loaf', 'loaf', this.range(4, 6)),
-        { name: 'sunnap', pose: 'loaf', dur: Infinity, endless: true },
+        { name: 'sunnap', pose: 'sleep', dur: Infinity, endless: true },
       ];
       return this.mk('seek', 'walk', 40, { speed: SPEED.walk * 1.2, targetX: spot });
     }
     if (!windingDown && spot !== null && this.inBeam() && !still && this.cdOk('sunbathe') && w.userIdleSec > 20) {
       this.cd.sunbathe = now + 60;
-      this.queue = [this.mk('groom', 'groom', 4), { name: 'sunnap', pose: 'loaf', dur: Infinity, endless: true }];
+      this.queue = [this.mk('groom', 'groom', 4), { name: 'sunnap', pose: 'sleep', dur: Infinity, endless: true }];
       return this.mk('loaf', 'loaf', 3);
     }
 
@@ -896,14 +1254,21 @@ export class Lulu {
       return this.mk('chase', 'run', 10, { speed: SPEED.run, targetX: clamp(b.x, lo, hi), mood: 'playful' });
     }
 
-    // Play: the cursor has been idle for a while. Watch, crouch, pounce, pretend nothing happened.
-    if (!still && !windingDown && w.cursorIdleSec >= 25 && this.cdOk('pounce') && this.on !== null) {
-      this.cd.pounce = now + 90;
-      this.queue = [
-        this.mk('crouch', 'crouch', 0.7, { mood: 'playful' }),
-        this.mk('pounce', 'pounce', 6, { speed: SPEED.pounce, targetX: clamp(w.cursor.x, lo, hi), mood: 'playful' }),
+    // Play: the pointer has not moved for 45 s. She watches, crouches with a wiggle, stalks closer, pounces beside it, trots off.
+    if (!still && !windingDown && w.cursorIdleSec >= 45 && this.cdOk('pounce') && this.on !== null) {
+      this.cd.pounce = now + 180;
+      const dir: 1 | -1 = w.cursor.x >= this.pos.x ? 1 : -1;
+      const dist = Math.abs(w.cursor.x - this.pos.x);
+      const stalkTo = clamp(this.pos.x + dir * clamp(dist - 230, 0, 520), lo, hi);
+      const away = clamp(w.cursor.x - dir * this.range(260, 420), rlo, rhi);
+      this.queue = [this.mk('ambush', 'crouch', 1.4, { mood: 'playful' })];
+      if (Math.abs(stalkTo - this.pos.x) > 20) this.queue.push(this.mk('stalk', 'walk', 12, { speed: SPEED.walk, targetX: stalkTo, mood: 'playful' }), this.mk('ambush', 'crouch', 0.9, { mood: 'playful' }));
+      this.queue.push(
+        this.mk('pounce', 'pounce', 6, { speed: SPEED.pounce, targetX: clamp(w.cursor.x - dir * 80, lo, hi), mood: 'playful' }),
+        this.mk('sit', 'sit', 0.8, { mood: 'playful' }),
+        this.mk('trot', 'trot', 10, { speed: SPEED.trot, targetX: away }),
         this.mk('groom', 'groom', 3.5),
-      ];
+      );
       return this.mk('watch', 'watch', 3, { mood: 'playful' });
     }
 
@@ -948,19 +1313,58 @@ export class Lulu {
       }
     }
 
-    // Rare: zoomies. Short bursts with a stop-and-stare between, never wall to wall.
+    // Rare: zoomies. A burst along the ledge, a skid, a frozen stare, then a leap to the next window (or one more dash).
     if (!still && !windingDown && zoomiesHour(this.clock()) && this.on !== null && rhi - rlo > 400 && this.cdOk('zoom') && this.rng() < 0.05) {
       this.cd.zoom = now + 180;
       const dir1 = this.pos.x - rlo > rhi - this.pos.x ? -1 : 1;
       const t1 = clamp(this.pos.x + dir1 * this.range(280, 520), rlo, rhi);
-      const t2 = clamp(t1 - dir1 * this.range(200, 420), rlo, rhi);
-      this.queue = [
-        this.mk('stare', 'sit', this.range(0.7, 1.3), { mood: 'playful' }),
-        this.mk('zoom', 'run', 10, { speed: SPEED.zoom * 0.8, targetX: t2, mood: 'playful' }),
-        this.mk('sit', 'sit', this.range(2, 3.5)),
-        this.mk('groom', 'groom', 4),
-      ];
+      const skid = () => this.mk('skid', 'crouch', 0.2, { mood: 'playful', system: true });
+      const freeze = [this.mk('freeze', 'watch', 0.7, { mood: 'playful' }), this.mk('ear', 'ear', 0.5, { mood: 'playful' })];
+      const hop = this.zoomHop(t1);
+      if (hop) {
+        this.queue = [skid(), ...freeze, this.mk('brace', 'crouch', 0.25, { system: true }), hop, this.mk('sit', 'sit', this.range(2, 3.5)), this.mk('groom', 'groom', 4)];
+      } else {
+        const t2 = clamp(t1 - dir1 * this.range(200, 420), rlo, rhi);
+        this.queue = [skid(), ...freeze, this.mk('zoom', 'run', 10, { speed: SPEED.zoom * 0.8, targetX: t2, mood: 'playful' }), skid(),
+          this.mk('sit', 'sit', this.range(2, 3.5)), this.mk('groom', 'groom', 4)];
+      }
       return this.mk('zoom', 'run', 10, { speed: SPEED.zoom * 0.8, targetX: t1, mood: 'playful' });
+    }
+
+    // Fireflies at dusk: she watches them drift, and once in a long while lazily pounces.
+    if (!still && !windingDown && this.on !== null && this.cdOk('mote')) {
+      const m = this.props.nearestMote(this.me());
+      if (m && this.rng() < 0.5) {
+        this.cd.mote = now + 25;
+        const dir: 1 | -1 = m.x >= this.pos.x ? 1 : -1;
+        if (this.cdOk('motepounce') && this.rng() < 0.2) {
+          this.cd.motepounce = now + 600;
+          this.queue = [
+            this.mk('motecrouch', 'crouch', 0.9, { mood: 'playful', faceX: m.x }),
+            this.mk('pounce', 'pounce', 3, { speed: SPEED.pounce * 0.6, targetX: clamp(this.pos.x + dir * Math.min(Math.abs(m.x - this.pos.x), 260), lo, hi), mood: 'playful' }),
+            this.mk('sit', 'sit', 1.8),
+          ];
+          return this.mk('motewatch', 'stand', 1.4, { faceX: m.x });
+        }
+        this.queue = [this.mk('ear', 'ear', 0.7)];
+        return this.mk('motewatch', 'stand', this.range(3, 5), { faceX: m.x });
+      }
+    }
+
+    // An autumn leaf on the Dock: she stalks it and bats it.
+    if (!still && !windingDown && this.on === 'floor' && this.cdOk('leaf')) {
+      const lf = this.props.leafNear(this.me());
+      if (lf) {
+        this.cd.leaf = now + 90;
+        const dir: 1 | -1 = lf.x >= this.pos.x ? 1 : -1;
+        const ahead = lf.x + lf.dir * 34 * 1.2;
+        this.queue = [
+          this.mk('pounce', 'pounce', 3, { speed: SPEED.pounce * 0.7, targetX: clamp(ahead - dir * 30, lo, hi), mood: 'playful', onEnd: () => this.props.batLeaf(this.facing) }),
+          this.mk('sit', 'sit', 1.2),
+          this.mk('groom', 'groom', 3),
+        ];
+        return this.mk('leafstalk', 'crouch', 0.9, { mood: 'playful', faceX: lf.x });
+      }
     }
 
     // Movie night: mostly sits and watches along.
@@ -982,7 +1386,7 @@ export class Lulu {
     if (pick.cd) this.cd[pick.name] = now + pick.cd;
 
     if (pick.move) {
-      const dist = pick.move === 'walk' ? this.range(80, 300) : this.range(150, 420);
+      const dist = pick.move === 'walk' ? this.range(150, 450) : this.range(220, 560);
       for (let i = 0; i < 6; i++) {
         const dir = this.rng() < 0.5 ? -1 : 1;
         const tx = clamp(this.pos.x + dir * dist, rlo, rhi);

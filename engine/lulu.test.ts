@@ -89,7 +89,7 @@ test('movement is eased: no instant speed changes while travelling', () => {
     const air = new Set(['jump', 'fall', 'land', 'carried']);
     for (let i = 2; i < fr.length; i++) {
       const [a, b, c] = [fr[i - 2]!, fr[i - 1]!, fr[i]!];
-      if ([a, b, c].some((f) => air.has(f.pose) || !f.visible)) continue;
+      if ([a, b, c].some((f) => air.has(f.pose) || !f.visible || f.action === 'zoom' || f.action === 'skid')) continue; // zoomies ease cubically on purpose
       const v1 = (b.pos.x - a.pos.x) / dt, v2 = (c.pos.x - b.pos.x) / dt;
       if (Math.abs(v2) > 5) moving++;
       if (Math.max(Math.abs(v1), Math.abs(v2)) > 80) worst = Math.max(worst, Math.abs(v2 - v1) / dt); // sub-2px/frame twitches are invisible
@@ -376,4 +376,269 @@ test('fullscreen: she waits at the top-centre, and appears there when it ends', 
   assert.ok(Math.abs(out[0]!.pos.x - SCREEN.w / 2) < 2 && out[0]!.pos.y < 130, `${out[0]!.pos.x},${out[0]!.pos.y}`);
   assert.ok(['sit', 'watch'].includes(out[0]!.pose));
   assert.equal(run(l, 12, (t) => ({ t: 9 + t })).at(-1)!.standingOn, 'floor');
+});
+
+// ---------------------------------------------------------------- v2 batch 2
+
+test('zoomies: cubic start, skid, freeze beat, then a hop or a second dash; ghost only at speed', () => {
+  let seen = 0;
+  for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+    const fr = run(new Lulu({ seed }), 1800, () => ({ hour: 19, clock: 19, cursorIdleSec: 0 }));
+    const dt = 1 / 30;
+    for (let i = 1; i < fr.length; i++) {
+      const f = fr[i]!;
+      if (f.ghost) assert.ok(f.action === 'zoom' || f.pose === 'jump', `ghost during ${f.action}`);
+      if (f.action === 'skid') {
+        assert.equal(f.pose, 'crouch');
+        const slide = Math.abs(f.pos.x - fr[i - 1]!.pos.x);
+        assert.ok(slide < 12, `skid step ${slide}`);
+      }
+      if (f.action === 'zoom') {
+        const v = Math.abs(f.pos.x - fr[i - 1]!.pos.x) / dt;
+        assert.ok(v <= 345, `zoom speed ${v}`);
+      }
+    }
+    const acts = fr.map((f) => f.action).filter((a, i, all) => a !== all[i - 1]);
+    for (let i = 0; i < acts.length; i++) if (acts[i] === 'zoom' && acts[i + 1] === 'skid') {
+      if (acts[i + 2] === 'freeze') { seen++; assert.equal(acts[i + 3], 'ear'); }
+      else assert.equal(acts[i + 2], 'sit', `after the second dash: ${acts[i + 2]}`);
+    }
+  }
+  assert.ok(seen > 0, 'never saw a zoom followed by a skid');
+});
+
+test('zoomies: after the freeze she springs onto a nearby window', () => {
+  const wins = [{ id: 5, x: 100, y: 520, w: 700, h: 300 }, { id: 6, x: 800, y: 470, w: 600, h: 300 }];
+  let hopped = false;
+  for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+    const fr = run(new Lulu({ seed }), 1800, (t) => ({ hour: 19, clock: 19, windows: wins, activeWindow: null, t }));
+    for (let i = 1; i < fr.length; i++) if (fr[i]!.ghost && fr[i]!.pose === 'jump') hopped = true;
+  }
+  assert.ok(hopped, 'no zoomies hop in 10 seeds');
+});
+
+test('carry: she swings opposite to the pointer, settles when it stops, and flicks her tail after the drop', () => {
+  const l = new Lulu({ seed: 2 });
+  run(l, 6);
+  l.step(world({ t: 7, cursor: { x: 300, y: 400 } }), { pickUp: true }, 1 / 30);
+  let f: Frame = l.step(world({ t: 7.03, cursor: { x: 300, y: 400 } }), {}, 1 / 30);
+  let peak = 0;
+  for (let i = 0; i < 20; i++) { f = l.step(world({ t: 7.1 + i / 30, cursor: { x: 300 + 25 * i, y: 400 } }), {}, 1 / 30); peak = Math.min(peak, f.swing); }
+  assert.ok(peak < -0.15, `dragged right: swing ${peak}`);
+  for (let i = 0; i < 90; i++) f = l.step(world({ t: 8 + i / 30, cursor: { x: 800, y: 400 } }), {}, 1 / 30);
+  assert.ok(Math.abs(f.swing) < 0.03, `still: swing ${f.swing}`);
+  l.step(world({ t: 11, cursor: { x: 800, y: 400 } }), { drop: true }, 1 / 30);
+  const acts = run(l, 4, () => ({ t: 12, cursor: { x: 800, y: 400 } })).map((x) => x.action).filter((a, i, all) => a !== all[i - 1]);
+  assert.deepEqual(acts.slice(0, 3), ['fall', 'land', 'tail']);
+});
+
+test('ambush: not before 45 s of stillness; then crouch, stalk, pounce beside the cursor, trot off', () => {
+  const early = run(new Lulu({ seed: 4 }), 40, (t) => ({ hour: 15, clock: 15.5, cursorIdleSec: 44, t, cursor: { x: 900, y: 500 } }));
+  assert.ok(!early.some((f) => f.action === 'ambush'), 'ambushed too early');
+  let ok = false;
+  for (const seed of [1, 2, 3, 4, 5]) {
+    const l = new Lulu({ seed });
+    run(l, 8, () => ({ clock: 18.2, hour: 18 }));
+    const fr = run(l, 40, (t) => ({ clock: 18.2, hour: 18, cursorIdleSec: 50 + t, cursor: { x: 1000, y: 500 }, t: 10 + t }));
+    const acts = fr.map((f) => f.action).filter((a, i, all) => a !== all[i - 1]);
+    const i = acts.indexOf('ambush');
+    if (i < 0) continue;
+    assert.ok(acts.indexOf('pounce') > i, acts.join());
+    const j = fr.findIndex((f) => f.action === 'pounce');
+    const end = fr.slice(j).find((f) => f.action !== 'pounce')!;
+    assert.ok(Math.abs(end.pos.x - 1000) > 30, `landed on the cursor: ${end.pos.x}`);
+    assert.ok(acts.indexOf('trot') > acts.indexOf('pounce'), acts.join());
+    ok = true;
+  }
+  assert.ok(ok, 'no ambush happened');
+});
+
+test('ambush is called off when the pointer moves', () => {
+  const l = new Lulu({ seed: 3 });
+  run(l, 8, () => ({ clock: 18.2, hour: 18 }));
+  let acts: string[] = [];
+  const fr = run(l, 30, (t) => ({ clock: 18.2, hour: 18, cursorIdleSec: t > 5 ? 0 : 50 + t, cursor: { x: 1000 + t, y: 500 }, t: 10 + t }));
+  acts = fr.slice(Math.floor(6 * 30)).map((f) => f.action);
+  assert.ok(!acts.includes('pounce'), 'pounced after the pointer moved');
+});
+
+// ---------------------------------------------------------------- v2 batch 3
+
+test('low battery: she yawns and sleeps at midday, and wakes when it is charged', () => {
+  const l = new Lulu({ seed: 3 });
+  run(l, 8, () => ({ clock: 11.9, hour: 11 }));            // awake just before the morning nap window... use 15.5 instead
+  const l2 = new Lulu({ seed: 3 });
+  run(l2, 8, () => ({ clock: 12.5, hour: 12, userIdleSec: 0 }));
+  const fr = run(l2, 20, (t) => ({ clock: 12.5, hour: 12, lowBattery: true, t: 10 + t, userIdleSec: 0 }));
+  const acts = names(fr);
+  assert.equal(acts[0] === 'yawn' || acts.includes('yawn'), true, acts.join());
+  assert.equal(fr.at(-1)!.action, 'sleep');
+  assert.ok(!acts.includes('groom'), 'no wind-down routine when the battery is low');
+  const fr2 = run(l2, 10, (t) => ({ clock: 12.5, hour: 12, lowBattery: false, t: 40 + t, userIdleSec: 0 }));
+  assert.notEqual(fr2.at(-1)!.action, 'sleep');
+});
+
+test('focus timer: calm loaf on the window, then stand, stretch, tail flick when it ends', () => {
+  const win = { id: 3, x: 300, y: 450, w: 800, h: 350 };
+  const l = new Lulu({ seed: 5 });
+  const base = (t: number, extra: Partial<World> = {}) => ({ clock: 12.5, hour: 12, windows: [win], activeWindow: 3, userIdleSec: 0, t, ...extra });
+  run(l, 8, (t) => base(t));
+  const fr = run(l, 60, (t) => base(10 + t, { focus: 'running' }));
+  assert.equal(fr.at(-1)!.standingOn, 3);
+  assert.equal(fr.at(-1)!.action, 'focus');
+  assert.equal(fr.at(-1)!.pose, 'loaf');
+  for (const f of fr.slice(-600)) assert.ok(!['run', 'trot', 'pounce'].includes(f.pose), f.pose);
+  const done = names(run(l, 12, (t) => base(80 + t, { focus: 'done' })));
+  assert.deepEqual(done.slice(0, 3), ['stand', 'stretch', 'tail']);
+});
+
+test('20-20-20: she goes to the top-centre of the active window, stretches, yawns, then watches', () => {
+  const win = { id: 4, x: 200, y: 400, w: 900, h: 400 };
+  const l = new Lulu({ seed: 8 });
+  const base = (t: number, extra: Partial<World> = {}) => ({ clock: 17.4, hour: 17, windows: [win], activeWindow: 4, userIdleSec: 0, typing: true, t, ...extra });
+  run(l, 120, (t) => base(t));
+  const fr = run(l, 60, (t) => base(130 + t, { eyeRest: true }));
+  const acts = names(fr);
+  const i = acts.indexOf('eyerest');
+  assert.ok(i >= 0, acts.join());
+  assert.deepEqual(acts.slice(i, i + 3), ['eyerest', 'eyeyawn', 'eyewatch']);
+  const f = fr.find((x) => x.action === 'eyerest')!;
+  assert.equal(f.standingOn, 4);
+  assert.ok(Math.abs(f.pos.x - 650) < 30, `x=${f.pos.x}`);
+});
+
+test('yarn mode: she chases the dot and pounces on it; it leaves a trail', () => {
+  const l = new Lulu({ seed: 6 });
+  run(l, 8, () => ({ clock: 12.5, hour: 12, userIdleSec: 0 }));
+  const fr = run(l, 10, (t) => ({ clock: 12.5, hour: 12, userIdleSec: 0, laser: true, t: 10 + t, cursor: { x: 300 + 90 * t, y: 880 } }));
+  const acts = new Set(names(fr));
+  assert.ok(acts.has('chase'), [...acts].join());
+  assert.ok(fr.some((f) => f.props.some((p) => p.kind === 'yarn')), 'no yarn trail');
+  const last = fr.at(-1)!;
+  assert.ok(Math.abs(last.pos.x - (300 + 90 * 10)) < 330, `x=${last.pos.x}`);
+  const calm = run(l, 2, (t) => ({ clock: 12.5, hour: 12, userIdleSec: 0, laser: false, t: 30 + t }));
+  assert.ok(!calm.some((f) => f.props.some((p) => p.kind === 'yarn')));
+});
+
+test('yarn mode: she leaps to a window when the dot is up there', () => {
+  const win = { id: 2, x: 500, y: 600, w: 600, h: 300 };
+  const l = new Lulu({ seed: 6 });
+  run(l, 8, (t) => ({ clock: 12.5, hour: 12, userIdleSec: 0, windows: [win], t }));
+  run(l, 10, (t) => ({ clock: 12.5, hour: 12, userIdleSec: 0, windows: [win], laser: true, t: 10 + t, cursor: { x: 200, y: 880 } }));
+  const fr = run(l, 12, (t) => ({ clock: 12.5, hour: 12, userIdleSec: 0, windows: [win], laser: true, t: 20 + t, cursor: { x: 800, y: 560 } }));
+  assert.ok(fr.some((f) => f.pose === 'jump'), 'never jumped');
+  assert.equal(fr.at(-1)!.standingOn, 2);
+});
+
+test('dragging a file over her: she bats it and a paper ball rolls away for about 3 s', () => {
+  const l = new Lulu({ seed: 4 });
+  const fr0 = run(l, 8, () => ({ clock: 12.5, hour: 12, userIdleSec: 0 }));
+  const me = fr0.at(-1)!.pos;
+  const fr = run(l, 8, (t) => ({ clock: 12.5, hour: 12, userIdleSec: 0, dragging: true, t: 10 + t, cursor: { x: me.x + 40, y: me.y - 50 } }));
+  assert.ok(names(fr).includes('ballbat'), names(fr).join());
+  const withBall = fr.filter((f) => f.props.some((p) => p.kind === 'ball'));
+  assert.ok(withBall.length > 30, `ball frames ${withBall.length}`);
+  const secs = withBall.length / 30;
+  assert.ok(secs > 2.5 && secs < 4.2, `ball lived ${secs}s`);
+  const b0 = withBall[0]!.props.find((p) => p.kind === 'ball')!, b1 = withBall.at(-1)!.props.find((p) => p.kind === 'ball')!;
+  assert.ok(Math.abs(b1.x - b0.x) > 60, 'ball did not roll');
+});
+
+test('trophy: left after an hour away (when allowed), cleared with a chirp when clicked', () => {
+  const l = new Lulu({ seed: 2 });
+  run(l, 8, () => ({ clock: 17.4, hour: 17, userIdleSec: 0 }));
+  run(l, 20, (t) => ({ clock: 17.4, hour: 17, userIdleSec: 3700, t: 10 + t }));
+  const fr = run(l, 10, (t) => ({ clock: 17.4, hour: 17, userIdleSec: 0, trophyOk: true, t: 40 + t }));
+  assert.ok(fr.some((f) => f.props.some((p) => p.kind === 'trophy')), 'no trophy');
+  assert.ok(names(fr).includes('proud'), names(fr).join());
+  const f = l.step(world({ t: 60, clock: 17.4, hour: 17, userIdleSec: 3 }), { trophy: true }, 1 / 30);
+  assert.ok(f.meow, 'a happy chirp');
+  assert.ok(!f.props.some((p) => p.kind === 'trophy'));
+  // no trophy when it is not time for one
+  const l2 = new Lulu({ seed: 2 });
+  run(l2, 8, () => ({ clock: 17.4, hour: 17, userIdleSec: 0 }));
+  run(l2, 20, (t) => ({ clock: 17.4, hour: 17, userIdleSec: 3700, t: 10 + t }));
+  assert.ok(!run(l2, 10, (t) => ({ clock: 17.4, hour: 17, userIdleSec: 0, t: 40 + t })).some((f) => f.props.some((p) => p.kind === 'trophy')));
+});
+
+test('rain: she tucks under a window that hangs above the floor; the dry zone is reported', () => {
+  const win = { id: 9, x: 300, y: 200, w: 600, h: 400 };           // bottom edge at 600, floor at 900
+  const l = new Lulu({ seed: 7 });
+  run(l, 8, (t) => ({ clock: 17.4, hour: 17, userIdleSec: 0, windows: [win], t }));
+  const fr = run(l, 40, (t) => ({ clock: 17.4, hour: 17, userIdleSec: 0, windows: [win], rain: true, t: 10 + t }));
+  const f = fr.at(-1)!;
+  assert.equal(f.standingOn, 'floor');
+  assert.equal(f.action, 'shelter');
+  assert.ok(f.pos.x >= 300 && f.pos.x <= 900, `x=${f.pos.x}`);
+  assert.ok(f.rain && f.dry.length === 1 && f.dry[0]!.y === 600);
+  assert.equal(run(l, 1, (t) => ({ clock: 17.4, hour: 17, windows: [win], rain: false, t: 60 + t })).at(-1)!.rain, false);
+});
+
+test('seasons: leaf in autumn, snow on a loafing head in winter, none out of season', () => {
+  const seen = (month: number, kind: string, secs: number, mk: (t: number) => Partial<World> = () => ({})) =>
+    run(new Lulu({ seed: 3 }), secs, (t) => ({ month, clock: 17.4, hour: 17, userIdleSec: 0, ...mk(t) })).some((f) => f.props.some((p) => p.kind === kind));
+  assert.ok(seen(10, 'leaf', 900), 'no autumn leaf');
+  assert.ok(!seen(6, 'leaf', 900), 'leaf in July');
+  assert.ok(!seen(6, 'flake', 600));
+  // snow needs her to loaf; a long focus timer makes her loaf
+  assert.ok(seen(0, 'flake', 120, () => ({ focus: 'running' as const })), 'no snow');
+});
+
+test('fireflies at dusk: about eight circling her head, none at noon', () => {
+  const fr = run(new Lulu({ seed: 3 }), 120, () => ({ clock: 19.5, hour: 19, userIdleSec: 0 }));
+  const max = Math.max(...fr.map((f) => f.props.filter((p) => p.kind === 'mote').length));
+  assert.ok(max >= 6 && max <= 8, `max motes ${max}`);
+  const last = fr[fr.length - 1]!;
+  for (const m of last.props.filter((p) => p.kind === 'mote')) {
+    assert.ok(Math.hypot(m.x - last.pos.x, m.y - (last.pos.y - 64)) < 140, `firefly ${Math.round(m.x - last.pos.x)},${Math.round(m.y - last.pos.y)} is not near her head`);
+  }
+  assert.ok(!run(new Lulu({ seed: 3 }), 120, () => ({ clock: 12.5, hour: 12 })).some((f) => f.props.some((p) => p.kind === 'mote')));
+});
+
+test('spring butterfly lands while she naps: ear twitch, blink, watch', () => {
+  let ok = false;
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
+    const l = new Lulu({ seed });
+    run(l, 8, (t) => ({ month: 3, clock: 15.5, hour: 15, userIdleSec: 0, t }));
+    const fr = run(l, 1500, (t) => ({ month: 3, clock: 15.5, hour: 15, userIdleSec: 400, t: 10 + t }));   // asleep in the afternoon window
+    const acts = names(fr);
+    const i = acts.indexOf('bflyblink');
+    if (i > 0 && fr.some((f) => f.props.some((p) => p.kind === 'butterfly'))) {
+      assert.equal(acts[i - 1], 'ear'); assert.equal(acts[i + 1], 'bflywatch');
+      assert.ok(['sleep', 'nap'].includes(acts[i + 2]!), acts.slice(i, i + 3).join());
+      ok = true; break;
+    }
+  }
+  assert.ok(ok, 'no butterfly visit in 6 seeds');
+});
+
+test('paper airplane: glides across and down through the room; she watches it', () => {
+  let watched = false, flew = false;
+  for (const seed of [1, 2, 3]) {
+    const fr = run(new Lulu({ seed }), 3600, () => ({ month: 6, clock: 17.4, hour: 17, userIdleSec: 0 }));
+    for (const f of fr) {
+      const p = f.props.find((x) => x.kind === 'plane');
+      if (p) { flew = true; assert.ok(p.y < SCREEN.h, `plane at y=${p.y}`); }
+      if (f.action === 'planewatch') watched = true;
+    }
+  }
+  assert.ok(flew, 'no airplane in an hour');
+  assert.ok(watched, 'she never watched it');
+});
+
+test('airplane within reach: she leaps and bats it upward', () => {
+  const win = { id: 1, x: 100, y: 330, w: 1200, h: 500 };
+  let batted = false;
+  for (const seed of [1, 2, 3, 4]) {
+    const l = new Lulu({ seed });
+    const fr = run(l, 3600, (t) => ({ month: 6, clock: 17.4, hour: 17, userIdleSec: 0, windows: [win], activeWindow: 1, t }));
+    if (names(fr).includes('bat')) { batted = true; break; }
+  }
+  assert.ok(batted, 'never batted a plane');
+});
+
+test('flow sparkle beside her while she loafs after long steady work', () => {
+  const fr = run(new Lulu({ seed: 3 }), 60, () => ({ flow: true, focus: 'running' as const, clock: 17.4, hour: 17, userIdleSec: 0 }));
+  assert.ok(fr.some((f) => f.props.some((p) => p.kind === 'sparkle')));
+  assert.ok(!run(new Lulu({ seed: 3 }), 60, () => ({ focus: 'running' as const, clock: 17.4, hour: 17, userIdleSec: 0 })).some((f) => f.props.some((p) => p.kind === 'sparkle')));
 });
