@@ -62,7 +62,7 @@ const IDLE: IdleDef[] = [
 
 const INTERRUPTIBLE = new Set([
   'sit', 'loaf', 'blink', 'tail', 'ear', 'groom', 'walk', 'trot', 'lie', 'listen', 'watch', 'stretch', 'yawn', 'tv', 'nudge',
-  'vigil', 'slowblink', 'peek', 'track', 'ambush', 'stalk', 'focus', 'shelter', 'planewatch', 'motewatch', 'dotwatch',
+  'vigil', 'slowblink', 'peek', 'track', 'ambush', 'stalk', 'focus', 'shelter', 'planewatch', 'planefall', 'planesniff', 'motewatch', 'dotwatch',
 ]);
 
 const NARROW_LEDGE = 250;
@@ -212,7 +212,7 @@ export class Lulu {
     this.sleepCycle(dt);
     this.actionT += dt;
     this.runAction(dt);
-    if (this.done || (!this.action.endless && this.actionT >= this.action.dur)) {
+    if ((this.done && this.action.name !== 'planefall') || (!this.action.endless && this.actionT >= this.action.dur)) {
       this.action.onEnd?.();
       this.beginAction(this.nextAction());
     }
@@ -893,7 +893,7 @@ export class Lulu {
     const me = this.me();
     // airplane
     const pl = this.props.plane;
-    if (pl && pl.batted === null && !w.laser && this.v < 8 && this.on !== null && this.canAct() && a.name !== 'planewatch' && a.name !== 'bat' && a.name !== 'planefall'
+    if (pl && pl.batted === null && !w.laser && w.t >= this.petUntil && Math.hypot(w.cursor.x - this.pos.x, w.cursor.y - this.pos.y) > 260 && this.v < 8 && this.on !== null && this.canAct() && a.name !== 'planewatch' && a.name !== 'bat' && a.name !== 'planefall'
       && this.cdOk('planewatch') && this.props.planeNear(me)) {
       this.cd.planewatch = now + 40;
       this.queue = [];
@@ -902,16 +902,29 @@ export class Lulu {
     if (a.name === 'planewatch') {
       if (!pl || pl.batted !== null || w.laser) { this.queue = []; this.startNow(this.mk('tail', 'tail', 1.4, { system: true })); }
       else {
+        if (Math.hypot(w.cursor.x - this.pos.x, w.cursor.y - this.pos.y) < 200 && w.cursorIdleSec < 2) {
+          this.queue = []; this.startNow(this.mk('ear', 'ear', 0.6, { system: true }));        // a hand is nearby: that wins
+          return;
+        }
         this.facing = pl.x >= this.pos.x ? 1 : -1;
         if (pl.y >= this.pos.y - 240 && Math.abs(pl.x - this.pos.x) < 150 && this.cdOk('bat')) {
           this.cd.bat = now + 60;
-          this.queue = [this.mk('land', 'land', 0.4, { system: true }), this.mk('planefall', 'stand', 2.6, { system: true }), this.mk('tail', 'tail', 1.6, { system: true }), this.mk('sit', 'sit', 2.5)];
+          this.queue = [this.mk('land', 'land', 0.4, { system: true }), this.mk('planefall', 'stand', 5, { system: true }), this.mk('planesniff', 'crouch', 1.1, { system: true, mood: 'playful' }), this.mk('tail', 'tail', 1.6, { system: true }), this.mk('sit', 'sit', 2.5)];
           this.startNow(this.mk('bat', 'jump', 0.7, { system: true, mood: 'playful', fire: { at: 0.32, fn: () => this.props.batPlane(this.facing) } }));
         }
       }
     }
     // she follows the knocked plane down with her eyes
-    if (a.name === 'planefall' && pl) this.facing = pl.x >= this.pos.x ? 1 : -1;
+    if (a.name === 'planefall') {
+      if (!pl) { /* it has faded */ }
+      else {
+        // she runs to where it is coming down, and stops beside it
+        const [flo, fhi] = this.span();
+        const gap = pl.x - this.pos.x;
+        if (!w.typing && !w.reduceMotion) { a.pose = 'run'; a.speed = SPEED.run * 0.8; a.targetX = clamp(pl.x - (gap >= 0 ? 1 : -1) * 30, flo, fhi); }   // eases to a stop beside it
+        else { a.pose = 'stand'; a.speed = undefined; a.targetX = undefined; this.facing = gap >= 0 ? 1 : -1; }
+      }
+    }
     // butterfly on her nose: ear twitch, blink, watch, then back to sleep
     const bf = this.props.butterfly;
     if (!bf) this.bflyDone = false;
@@ -1378,8 +1391,10 @@ export class Lulu {
     }
 
     // Ordinary idling.
+    const handNear = Math.hypot(w.cursor.x - this.pos.x, w.cursor.y - (this.pos.y - 43)) < 170 && w.cursorIdleSec < 6;
     const pool = IDLE.filter(
-      (d) => d.name !== this.lastIdle && (this.cd[d.name] ?? 0) <= now && (!(still || windingDown) || d.still),
+      (d) => d.name !== this.lastIdle && (this.cd[d.name] ?? 0) <= now && (!(still || windingDown) || d.still)
+      && !(d.move && handNear),   // a hand resting on her: she stays for it instead of wandering off
     ).map((d) => ({ d, w: d.w * (night && (d.name === 'lie' || d.name === 'loaf') ? 2 : 1) }));
     const pick = this.pickWeighted(pool).d;
     this.lastIdle = pick.name;

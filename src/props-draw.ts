@@ -21,10 +21,10 @@ function one(ctx: CanvasRenderingContext2D, p: PropOut, t: number) {
     case 'mote': {
       // a firefly: yellow-green light. The dark olive rim keeps it visible on a bright desktop, where a pale glow vanishes.
       const r = p.s;
-      glow(ctx, p.x, p.y, 34 * r, '160,230,30', 0.45);
-      glow(ctx, p.x, p.y, 15 * r, '205,255,60', 0.95);
-      ctx.fillStyle = 'rgba(70,100,0,0.55)'; ctx.beginPath(); ctx.arc(p.x, p.y, 5.6 * r, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = 'rgba(236,255,130,1)'; ctx.beginPath(); ctx.arc(p.x, p.y, 4.4 * r, 0, Math.PI * 2); ctx.fill();
+      glow(ctx, p.x, p.y, 8 * r, '160,230,30', 0.5);
+      glow(ctx, p.x, p.y, 3.5 * r, '205,255,60', 0.95);
+      ctx.fillStyle = 'rgba(70,100,0,0.55)'; ctx.beginPath(); ctx.arc(p.x, p.y, 1.7 * r, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(236,255,130,1)'; ctx.beginPath(); ctx.arc(p.x, p.y, 1.25 * r, 0, Math.PI * 2); ctx.fill();
       break;
     }
     case 'leaf': {

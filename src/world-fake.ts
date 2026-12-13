@@ -6,7 +6,7 @@ const PRESETS = [5.75, 9.5, 13.42, 16.83, 19, 22.5];
 export function makeFakeWorld(canvas: HTMLCanvasElement) {
   const s = {
     cursor: { x: 0, y: 0 }, lastMove: 0, lastAct: 0, typing: false, music: false, tv: false, nudge: false, fakeHour: -1, preset: -1,
-    ball: null as null | { x: number; y: number }, laserUntil: 0, rain: false, focus: null as null | 'running' | 'done', eye: false, low: false,
+    ball: null as null | { x: number; y: number }, laserUntil: 0, rain: false, fly: false, focus: null as null | 'running' | 'done', eye: false, low: false,
     drag: false, month: new Date().getMonth(), trophy: false, flow: false, windows: false, active: 1,
   };
   const now = () => performance.now() / 1000;
@@ -19,6 +19,7 @@ export function makeFakeWorld(canvas: HTMLCanvasElement) {
     if (k === 'c') { s.preset = (s.preset + 1) % PRESETS.length; s.fakeHour = PRESETS[s.preset]!; }
     if (k === 'l') s.laserUntil = now() + 15;
     if (k === 'r') s.rain = !s.rain;
+    if (k === 'i') s.fly = !s.fly;
     if (k === 'f') s.focus = s.focus === 'running' ? null : 'running';
     if (k === 'g') { s.focus = 'done'; setTimeout(() => { if (s.focus === 'done') s.focus = null; }, 6000); }
     if (k === 'e') s.eye = !s.eye;
@@ -47,7 +48,7 @@ export function makeFakeWorld(canvas: HTMLCanvasElement) {
         cursor: s.cursor, cursorIdleSec: t - s.lastMove, userIdleSec: t - s.lastAct, typing: false, hour, clock,
         music: s.music ? 'playing' : 'stopped', trackChangedAt: 0, reduceMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
         presenting: false, fullscreenApp: false, watchingTv: s.tv, breakNudge: s.nudge,
-        month: s.month, lowBattery: s.low, laser: t < s.laserUntil, rain: s.rain, focus: s.focus, eyeRest: s.eye, flow: s.flow,
+        month: s.month, lowBattery: s.low, laser: t < s.laserUntil, rain: s.rain, fireflies: s.fly, focus: s.focus, eyeRest: s.eye, flow: s.flow,
         dragging: s.drag, trophyOk: s.trophy,
       } as World;
     },

@@ -47,6 +47,8 @@ export interface World {
   laser?: boolean;
   /** rainy-day mood */
   rain?: boolean;
+  /** fireflies at any hour (a tray switch); otherwise only from dusk to the small hours */
+  fireflies?: boolean;
   /** pomodoro: running, or just finished (for a few seconds) */
   focus?: 'running' | 'done' | null;
   /** 45 minutes of continuous input: time for the 20-20-20 mirror */

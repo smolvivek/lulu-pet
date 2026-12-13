@@ -16,9 +16,10 @@ const localClock = () => {
 };
 
 // Tray: yarn mode (15 s), rainy-day mood, focus timer, eye-rest mirror.
-const mode = { laserUntil: 0, rain: false, focusEnd: 0, focusDoneUntil: 0, eyeOn: true };
+const mode = { laserUntil: 0, rain: false, fireflies: false, focusEnd: 0, focusDoneUntil: 0, eyeOn: true };
 listen('lulu-laser', () => { mode.laserUntil = performance.now() / 1000 + 15; }).catch(() => {});
 listen<boolean>('lulu-rain', (e) => { mode.rain = !!e.payload; }).catch(() => {});
+listen<boolean>('lulu-fireflies', (e) => { mode.fireflies = !!e.payload; }).catch(() => {});
 listen<boolean>('lulu-eye', (e) => { mode.eyeOn = !!e.payload; }).catch(() => {});
 listen<number>('lulu-focus', (e) => { mode.focusEnd = e.payload > 0 ? performance.now() / 1000 + e.payload * 60 : 0; mode.focusDoneUntil = 0; }).catch(() => {});
 const TROPHY_EVERY = 3 * 24 * 3600 * 1000;
@@ -144,7 +145,7 @@ export async function makeTauriWorld(canvas: HTMLCanvasElement) {
         music: music.state, trackChangedAt: 0, reduceMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
         presenting: false, fullscreenApp: sys.fullscreen,
         watchingTv: tv.watching, breakNudge: tv.break.nudging !== null,
-        month: new Date().getMonth(), lowBattery: bat.low, laser: t < mode.laserUntil, rain: mode.rain,
+        month: new Date().getMonth(), lowBattery: bat.low, laser: t < mode.laserUntil, rain: mode.rain, fireflies: mode.fireflies,
         focus: mode.focusEnd > 0 ? 'running' : t < mode.focusDoneUntil ? 'done' : null,
         eyeRest: mode.eyeOn && well.work >= 45 * 60, flow: well.flow >= 30 * 60,
         dragging: drag.down && !drag.onHer && !!drag.from && Math.hypot(s.cursor.x - drag.from.x, s.cursor.y - drag.from.y) > 24,

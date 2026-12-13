@@ -326,12 +326,12 @@ test('narrow ledge: slower by a quarter, with a balancing sway', () => {
   const peak = (ws: ReturnType<typeof win>[], x: number) => {
     const l = new Lulu({ seed: 8, spawnX: x });
     let top = 0, bal = false;
-    for (const f of run(l, 200, () => ({ windows: ws, activeWindow: ws[0]!.id, hour: 12.5, clock: 12.5 }))) {
+    for (const f of run(l, 200, () => ({ windows: ws, activeWindow: ws[0]!.id, hour: 12.5, clock: 12.5, cursor: { x: 20, y: 880 }, cursorIdleSec: 30 }))) {
       if (f.standingOn === ws[0]!.id && f.action === 'walk') { bal ||= f.balance; }
     }
     // measure the configured walk speed directly: distance covered per second while walking on the ledge
     const l2 = new Lulu({ seed: 8, spawnX: x });
-    const fr = run(l2, 200, () => ({ windows: ws, activeWindow: ws[0]!.id, hour: 12.5, clock: 12.5 }));
+    const fr = run(l2, 200, () => ({ windows: ws, activeWindow: ws[0]!.id, hour: 12.5, clock: 12.5, cursor: { x: 20, y: 880 }, cursorIdleSec: 30 }));
     for (let i = 1; i < fr.length; i++) {
       if (fr[i]!.standingOn === ws[0]!.id && fr[i - 1]!.standingOn === ws[0]!.id && fr[i]!.action === 'walk') top = Math.max(top, Math.abs(fr[i]!.pos.x - fr[i - 1]!.pos.x) * 30);
     }
@@ -631,7 +631,7 @@ test('airplane within reach: she leaps and bats it upward', () => {
   let batted = false;
   for (const seed of [1, 2, 3, 4]) {
     const l = new Lulu({ seed });
-    const fr = run(l, 3600, (t) => ({ month: 6, clock: 17.4, hour: 17, userIdleSec: 0, windows: [win], activeWindow: 1, t }));
+    const fr = run(l, 3600, (t) => ({ month: 6, clock: 17.4, hour: 17, userIdleSec: 0, windows: [win], activeWindow: 1, t, cursor: { x: 20, y: 880 }, cursorIdleSec: 30 }));
     if (names(fr).includes('bat')) { batted = true; break; }
   }
   assert.ok(batted, 'never batted a plane');

@@ -13,7 +13,7 @@ const SCALE = manifest.scale;             // screen px per sheet px
 const CYCLE_PX = 62;                       // screen px per two-step gait cycle (about two steps a second at walking pace)
 
 const IMAGES: Record<string, HTMLImageElement> = Object.fromEntries(
-  Object.keys(PIECES).map((k) => { const i = new Image(); i.src = `/sprites/v2/${k}.png`; return [k, i]; }),
+  Object.keys(PIECES).map((k) => { const i = new Image(); i.src = `/sprites/v2/${k}.png?v=defringe1`; return [k, i]; }),
 );
 const ready = () => Object.values(IMAGES).every((i) => i.complete && i.naturalWidth);
 

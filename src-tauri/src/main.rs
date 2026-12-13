@@ -104,13 +104,14 @@ fn main() {
             let times_menu = Submenu::with_items(app, "See her at...", true, &time_refs)?;
             let yarn_item = MenuItem::with_id(app, "laser", format!("Yarn mode, 15 s   ({})", if cfg!(target_os = "macos") { "Ctrl+Option+Y" } else { "Ctrl+Alt+Y" }), true, None::<&str>)?;
             let rain_item = CheckMenuItem::with_id(app, "rain", "Rainy-day mood", true, false, None::<&str>)?;
+            let fly_item = CheckMenuItem::with_id(app, "fireflies", "Fireflies at any hour", true, false, None::<&str>)?;
             let focus_menu = Submenu::with_items(app, "Focus timer", true, &[
                 &MenuItem::with_id(app, "focus:25", "25 minutes", true, None::<&str>)?,
                 &MenuItem::with_id(app, "focus:50", "50 minutes", true, None::<&str>)?,
                 &MenuItem::with_id(app, "focus:0", "Stop", true, None::<&str>)?,
             ])?;
             let eye_item = CheckMenuItem::with_id(app, "eye", "Eye-rest mirror (20-20-20)", true, true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&toggle_item, &yarn_item, &rain_item, &focus_menu, &eye_item, &times_menu, &login_item, &sep, &quit])?;
+            let menu = Menu::with_items(app, &[&toggle_item, &yarn_item, &rain_item, &fly_item, &focus_menu, &eye_item, &times_menu, &login_item, &sep, &quit])?;
             // Only when the TV dashboard is on this computer.
             let buddy_item = CheckMenuItem::with_id(app, "tv_buddy", "Break buddy (suggest a break)", true, tv::buddy_on(app.handle()), None::<&str>)?;
             if tv::available() {
@@ -121,6 +122,7 @@ fn main() {
             let buddy_ref = buddy_item.clone();
             let login_ref = login_item.clone();
             let rain_ref = rain_item.clone();
+            let fly_ref = fly_item.clone();
             let eye_ref = eye_item.clone();
             let time_items_ref = time_items.clone();
             // macOS: a cat-head silhouette that the menu bar tints for light/dark. Elsewhere: the app icon.
@@ -133,6 +135,7 @@ fn main() {
                     "toggle" => toggle(app),
                     "laser" => { let _ = app.emit("lulu-laser", ()); }
                     "rain" => { let _ = app.emit("lulu-rain", rain_ref.is_checked().unwrap_or(false)); }
+                    "fireflies" => { let _ = app.emit("lulu-fireflies", fly_ref.is_checked().unwrap_or(false)); }
                     "eye" => { let _ = app.emit("lulu-eye", eye_ref.is_checked().unwrap_or(true)); }
                     id if id.starts_with("focus:") => { let _ = app.emit("lulu-focus", id.trim_start_matches("focus:").parse::<u32>().unwrap_or(0)); }
                     "tv_open" => tv::send("open"),

@@ -62,7 +62,7 @@ export class Props {
   private range(a: number, b: number) { return a + this.rng() * (b - a); }
 
   /** Is it a season for this? (month 0-11) */
-  static twilight(clock: number) { return (clock >= 18 && clock < 21) || (clock >= 1 && clock < 4); }
+  static twilight(clock: number) { return clock >= 17.5 || clock < 5; }   // dusk right through the night
   static autumn(m: number) { return m === 9 || m === 10; }
   static winter(m: number) { return m === 11 || m === 0; }
   static spring(m: number) { return m >= 2 && m <= 4; }
@@ -74,7 +74,7 @@ export class Props {
 
     // ---- fireflies: a little swarm that circles her head, trailing a little when she moves
     const headY = me.pos.y - (me.sleeping ? 34 : 64);
-    if (Props.twilight(clock) && !w.fullscreenApp) {
+    if ((Props.twilight(clock) || w.fireflies) && !w.fullscreenApp) {
       while (this.motes.length < 8 && this.ok('mote')) {
         this.later('mote', this.range(0.6, 2));
         const side = this.rng() < 0.5 ? -1 : 1;
@@ -121,7 +121,7 @@ export class Props {
     }
 
     // ---- winter: flakes drift onto her head while she loafs, and melt over two seconds
-    if (Props.winter(month) && me.loafing && this.ok('flake') && this.flakes.length < 4) {
+    if (Props.winter(month) && me.loafing && !(Props.twilight(clock) || w.fireflies) && this.ok('flake') && this.flakes.length < 4) {
       this.later('flake', this.range(2.5, 4));
       const dx = me.facing * 26 + this.range(-9, 9);
       this.flakes.push({ x: me.pos.x + dx, y: me.pos.y - 62 - 90, ph: this.rng() * TAU, landed: null, dx, dy: -60 - this.range(0, 4) });
@@ -165,8 +165,9 @@ export class Props {
       this.later('plane', this.range(1200, 2400));
       const dir: 1 | -1 = this.rng() < 0.5 ? 1 : -1;
       const vx = dir * this.range(95, 120);
-      const y0 = s.y + this.range(70, 130);
-      const yEnd = floorY - this.range(150, 210);            // comes down to a height she can reach by the far side
+      const ground = me.surfaceY;                            // wherever she is standing, so it passes within her reach
+      const yEnd = Math.max(s.y + 80, ground - this.range(190, 250));   // comes down through the height she can leap to
+      const y0 = Math.max(s.y + 40, Math.min(yEnd - 60, ground - this.range(420, 520)));
       this.plane = { x: dir === 1 ? s.x - 30 : s.x + s.w + 30, y: y0, vx, vy: (yEnd - y0) / ((s.w + 60) / Math.abs(vx)), age: 0, batted: null, rot: 0 };
     }
     const p = this.plane;
