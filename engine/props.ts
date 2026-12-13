@@ -75,7 +75,7 @@ export class Props {
     // ---- fireflies: a little swarm that circles her head, trailing a little when she moves
     const headY = me.pos.y - (me.sleeping ? 34 : 64);
     if ((Props.twilight(clock) || w.fireflies) && !w.fullscreenApp) {
-      while (this.motes.length < 8 && this.ok('mote')) {
+      while (this.motes.length < 4 && this.ok('mote')) {
         this.later('mote', this.range(0.6, 2));
         const side = this.rng() < 0.5 ? -1 : 1;
         this.motes.push({

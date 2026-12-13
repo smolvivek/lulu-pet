@@ -108,11 +108,11 @@ export function lightFor(clock: number, warm: number): Light {
   let rim: Light['rim'] = null;
   let opacity = 1;
   if (phase === 'night') { wash = 'rgba(88,96,190,0.24)'; opacity = 0.88; }
-  else if (phase === 'dawn') rim = { rgb: '178,214,255', alpha: 0.85, dx: -3, dy: 0 };
+  else if (phase === 'dawn') rim = { rgb: '178,214,255', alpha: 0.3, dx: -1.2, dy: 0 };
   else if (phase === 'golden') wash = 'rgba(255,190,110,0.10)';
   if (warm > 0.02) {
     wash = `rgba(255,196,120,${0.12 * warm})`;
-    rim = { rgb: '255,176,72', alpha: 0.9 * Math.min(1, warm * 1.4), dx: 3, dy: 2 }; // the light comes from the upper left
+    rim = { rgb: '255,176,72', alpha: 0.4 * Math.min(1, warm * 1.4), dx: 1.2, dy: 0.8 }; // the light comes from the upper left
   }
   return { wash, rim, opacity };
 }

@@ -584,10 +584,10 @@ test('seasons: leaf in autumn, snow on a loafing head in winter, none out of sea
   assert.ok(seen(0, 'flake', 120, () => ({ focus: 'running' as const })), 'no snow');
 });
 
-test('fireflies at dusk: about eight circling her head, none at noon', () => {
+test('fireflies at dusk: about four circling her head, none at noon', () => {
   const fr = run(new Lulu({ seed: 3 }), 120, () => ({ clock: 19.5, hour: 19, userIdleSec: 0 }));
   const max = Math.max(...fr.map((f) => f.props.filter((p) => p.kind === 'mote').length));
-  assert.ok(max >= 6 && max <= 8, `max motes ${max}`);
+  assert.ok(max >= 3 && max <= 4, `max motes ${max}`);
   const last = fr[fr.length - 1]!;
   for (const m of last.props.filter((p) => p.kind === 'mote')) {
     assert.ok(Math.hypot(m.x - last.pos.x, m.y - (last.pos.y - 64)) < 140, `firefly ${Math.round(m.x - last.pos.x)},${Math.round(m.y - last.pos.y)} is not near her head`);
