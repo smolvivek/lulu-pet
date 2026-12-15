@@ -1,6 +1,6 @@
 // Time of day: sleep windows, the afternoon sunbeam, and the lighting that goes with them.
 // Pure functions of the local clock (fractional hours, 0 <= c < 24), shared by the engine and the renderer.
-import type { Rect } from './types.ts';
+import type { Rect, WinRect } from './types.ts';
 
 /** Scheduled sleep windows, in local hours. An end past 24 wraps over midnight (22:00 to 01:00). */
 export const SLEEP_WINDOWS: ReadonlyArray<readonly [number, number]> = [[8, 12], [14, 17], [22, 25]];
@@ -68,6 +68,19 @@ export function sunbeam(clock: number, screen: Rect): Beam {
 /** x of the shaft's centre at height y, given the floor's y. */
 export function beamXAt(b: Beam, y: number, floorY: number): number {
   return b.x + Math.tan(b.angle) * (y - floorY);
+}
+
+/** Where the shaft first lands: the top edge of the first ledge its centre line meets going down, else the floor.
+ *  `lo`/`hi` are that surface's horizontal extent, so the patch of light does not spill past a window's corners. */
+export function beamLanding(b: Beam, screen: Rect, windows: WinRect[]): { y: number; lo: number; hi: number } {
+  const floorY = screen.y + screen.h;
+  let best = { y: floorY, lo: screen.x, hi: screen.x + screen.w };
+  for (const w of windows) {
+    if (w.w < 140 || w.y < screen.y + 60 || w.y > floorY - 80 || w.y >= best.y) continue;
+    const x = beamXAt(b, w.y, floorY);
+    if (x >= w.x - b.width * 0.3 && x <= w.x + w.w + b.width * 0.3) best = { y: w.y, lo: w.x, hi: w.x + w.w };
+  }
+  return best;
 }
 
 // ---------------------------------------------------------------- light

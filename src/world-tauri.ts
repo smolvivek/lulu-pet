@@ -1,9 +1,14 @@
-import { getCurrentWindow, cursorPosition } from '@tauri-apps/api/window';
+import { getCurrentWindow, cursorPosition, availableMonitors, currentMonitor, PhysicalPosition, PhysicalSize, LogicalPosition, LogicalSize } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { World, WinRect } from '../engine/types.ts';
 import { parseSys, windowBits } from './sysinfo.ts';
 import { freshBreak, tickBreak } from './breaks.ts';
+import { makeDisplayHost } from './displayhost.ts';
+
+// Windows reports physical pixels everywhere; macOS reports points. Display rectangles are put in the same units as the window list.
+const PHYS = /Windows/i.test(navigator.userAgent);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // The real world: a full-area transparent overlay. The cursor is polled globally; music, input idle time,
 // typing and the window list come from small macOS snapshots (see src-tauri/src/sys.rs). On other
@@ -32,15 +37,13 @@ export async function makeTauriWorld(canvas: HTMLCanvasElement) {
   let ignoring = true;
   let busy = false;
   await win.setIgnoreCursorEvents(true);
-  // The overlay never moves, so its origin and scale are cached and refreshed about once a second
-  // (two fewer IPC round trips on each 50 ms cursor poll).
-  const geo = { ox: 0, oy: 0, k: 1, at: -1e9 };
-  async function refreshGeo() {
-    const t = performance.now();
-    if (t - geo.at < 1000) return;
-    const [o, k] = await Promise.all([win.outerPosition(), win.scaleFactor()]);
-    geo.ox = o.x; geo.oy = o.y; geo.k = k; geo.at = t;
-  }
+  // Overlay geometry and the display handling live in displayhost.ts (so they can be tested against fake monitors).
+  const host = makeDisplayHost({
+    win, availableMonitors, currentMonitor, phys: PHYS, sleep, now: () => performance.now(),
+    mk: { PhysicalPosition, PhysicalSize, LogicalPosition, LogicalSize },
+  });
+  const { geo, disp, refreshGeo, refreshDisplays } = host;
+  refreshDisplays().catch(() => {});
 
   // Music: debounce the raw "audio is going out" signal so notification dings don't count as music.
   const music = { state: 'stopped' as 'stopped' | 'playing', raw: false, rawSince: 0 };
@@ -61,9 +64,10 @@ export async function makeTauriWorld(canvas: HTMLCanvasElement) {
       const raw = parseSys(await invoke<string>('sys_info'));
       if (!raw) return;
       await refreshGeo();
+      await refreshDisplays().catch(() => {});
       // Windows reports physical pixels; macOS already reports points.
       const rawWins = (raw as { physical?: boolean }).physical ? (raw.windows ?? []).map((w) => ({ ...w, x: w.x / geo.k, y: w.y / geo.k, w: w.w / geo.k, h: w.h / geo.k })) : raw.windows ?? [];
-      const bits = windowBits(rawWins, { x: geo.ox / geo.k, y: geo.oy / geo.k }, { w: screen.width, h: screen.height });
+      const bits = windowBits(rawWins, { x: geo.ox / geo.k, y: geo.oy / geo.k }, { w: screen.width, h: screen.height }, disp.mons.length > 1 ? disp.full[disp.cur] : undefined);
       if (bits.activeWindow !== sys.active && sys.active !== null) sys.switches.push(performance.now() / 1000);
       sys.windows = bits.windows; sys.active = bits.activeWindow; sys.fullscreen = bits.fullscreenApp;
       if (typeof raw.idle === 'number') { sys.idle = raw.idle; sys.idleAt = performance.now() / 1000; }
@@ -114,6 +118,10 @@ export async function makeTauriWorld(canvas: HTMLCanvasElement) {
       tv.break = freshBreak();
       invoke('tv_break').catch(() => {});
     },
+    /** She walked off the left (-1) or right (1) edge: move the overlay to the display on that side. False when that fails. */
+    async crossTo(side: 1 | -1): Promise<boolean> {
+      return host.crossTo(side);
+    },
     eyeRestShown() { well.eyeShown = true; well.work = 0; },
     trophyShown() { try { localStorage.setItem('lulu.trophyAt', String(Date.now())); } catch { /* private mode */ } },
     async poll(hit: (x: number, y: number) => boolean) {
@@ -144,6 +152,7 @@ export async function makeTauriWorld(canvas: HTMLCanvasElement) {
         hour: Math.floor(localClock()), clock: localClock(),
         music: music.state, trackChangedAt: 0, reduceMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
         presenting: false, fullscreenApp: sys.fullscreen,
+        neighbors: disp.sides.left >= 0 || disp.sides.right >= 0 ? { left: disp.sides.left >= 0, right: disp.sides.right >= 0 } : undefined,
         watchingTv: tv.watching, breakNudge: tv.break.nudging !== null,
         month: new Date().getMonth(), lowBattery: bat.low, laser: t < mode.laserUntil, rain: mode.rain, fireflies: mode.fireflies,
         focus: mode.focusEnd > 0 ? 'running' : t < mode.focusDoneUntil ? 'done' : null,

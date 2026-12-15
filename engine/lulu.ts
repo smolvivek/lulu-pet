@@ -4,7 +4,7 @@ import { beamXAt, schedule, sunbeam, zoomiesHour } from './clock.ts';
 import { Props, dryZones, type Me } from './props.ts';
 
 const SKID_PX = 18;
-const SPEED = { walk: 58, trot: 135, run: 280, zoom: 430, pounce: 380 };
+const SPEED = { walk: 64, trot: 135, run: 280, zoom: 430, pounce: 380 };
 const GRAVITY = 1500;
 const MIN_PERCH_W = 140;
 const EDGE = 18;
@@ -32,6 +32,8 @@ interface Action {
   faceX?: number;
   /** run once, `at` seconds into the action */
   fire?: { at: number; fn: () => void; done?: boolean };
+  /** braking to a stop before it ends: its target is no longer re-aimed */
+  ending?: boolean;
   /** run when the action finishes on its own */
   onEnd?: () => void;
 }
@@ -56,13 +58,13 @@ const IDLE: IdleDef[] = [
   { name: 'stretch', pose: 'stretch', dur: [2.6, 3.2], w: 1, cd: 60 },
   { name: 'yawn', pose: 'yawn', dur: [1.8, 2.4], w: 1, cd: 90 },
   { name: 'lie', pose: 'lie', dur: [6, 14], w: 1, still: true },
-  { name: 'walk', pose: 'walk', move: 'walk', w: 10 },
-  { name: 'trot', pose: 'trot', move: 'trot', w: 3, cd: 12 },
+  { name: 'walk', pose: 'walk', move: 'walk', w: 14 },
+  { name: 'trot', pose: 'trot', move: 'trot', w: 4, cd: 8 },
 ];
 
 const INTERRUPTIBLE = new Set([
   'sit', 'loaf', 'blink', 'tail', 'ear', 'groom', 'walk', 'trot', 'lie', 'listen', 'watch', 'stretch', 'yawn', 'tv', 'nudge',
-  'vigil', 'slowblink', 'peek', 'track', 'ambush', 'stalk', 'focus', 'shelter', 'planewatch', 'planefall', 'planesniff', 'motewatch', 'dotwatch',
+  'vigil', 'slowblink', 'peek', 'track', 'ambush', 'stalk', 'focus', 'shelter', 'planewatch', 'planefall', 'planesniff', 'planepaw', 'dotwatch',
 ]);
 
 const NARROW_LEDGE = 250;
@@ -129,6 +131,11 @@ export class Lulu {
   private petPose: Pose = 'loaf';
   private trackT = 0;
   private tilt = 0;
+  /** she has walked off an edge toward the next display and waits (hidden) for the host to move the overlay there */
+  private crossWait: { side: 1 | -1; t: number } | null = null;
+  /** which side the pointer is off-screen on, and for how long (the user is working on the next display) */
+  private offSide: 1 | -1 | 0 = 0;
+  private offT = 0;
   private prevFocus: number | null | undefined = undefined;
   /** hidden behind a fullscreen app, waiting at the top of the screen for it to end */
   private waiting = false;
@@ -180,6 +187,11 @@ export class Lulu {
     }
 
     this.handleInput(input);
+    if (this.crossWait) {
+      // Off the edge, waiting for the host to bring the overlay to the next display. Never wait for long.
+      if (w.t - this.crossWait.t > 4) this.endCross(null);
+      else { this.lastT = w.t; return this.frame(); }
+    }
     this.watchMusic();
     this.watchTv();
     this.watchBreak();
@@ -212,7 +224,7 @@ export class Lulu {
     this.sleepCycle(dt);
     this.actionT += dt;
     this.runAction(dt);
-    if ((this.done && this.action.name !== 'planefall') || (!this.action.endless && this.actionT >= this.action.dur)) {
+    if ((this.done && this.action.name !== 'planefall') || (!this.action.endless && this.actionT >= this.action.dur && !this.braking(this.action))) {
       this.action.onEnd?.();
       this.beginAction(this.nextAction());
     }
@@ -223,9 +235,62 @@ export class Lulu {
     return this.frame();
   }
 
+  /** She is mid-stride in an action that is about to end: ask her to brake to a stop first (true while she still is moving). */
+  private braking(a: Action): boolean {
+    if (a.name !== 'planewatch' || this.v <= 12 || a.targetX === undefined) return false;
+    a.ending = true;
+    const brake = (a.speed ?? SPEED.walk) / 0.55;
+    a.targetX = this.pos.x + this.vdir * Math.max(8, (this.v * this.v) / (2 * brake) * 1.6);   // a little way on, so she eases down instead of stopping dead
+    return true;
+  }
+
+  /** She has reached the screen edge on the way to the next display: step out of sight and ask the host to move the overlay. */
+  private requestCross(side: 1 | -1) {
+    const [lo, hi] = this.span();
+    if (Math.abs(this.pos.x - (side > 0 ? hi : lo)) > 70) return;       // never got to the edge: stay
+    this.crossWait = { side, t: this.w.t };
+    this.cd.cross = this.w.t + 150;
+  }
+
+  /** The overlay is on the next display (`from` is the edge she steps in from) or the move failed (null). */
+  private endCross(from: 1 | -1 | null) {
+    this.crossWait = null;
+    this.queue = [];
+    this.v = 0;
+    if (from === null) { this.startNow(this.mk('sit', 'sit', 3, { system: true })); return; }
+    const s = this.w.screen;
+    this.pos = { x: from < 0 ? s.x + EDGE + 2 : s.x + s.w - EDGE - 2, y: this.floorY() };
+    this.on = 'floor'; this.vy = 0; this.facing = from < 0 ? 1 : -1; this.vdir = this.facing;
+    this.cd.cross = this.w.t + 150;
+    this.queue = [this.mk('ear', 'ear', 1), this.mk('sit', 'sit', this.range(2, 4))];
+    this.startNow(this.mk('enter', 'walk', 12, { speed: SPEED.walk * 1.3, targetX: this.pos.x + this.facing * this.range(130, 260), system: true }));
+  }
+
+  /** Walk off an edge onto the next display: when the pointer has been over there a while, and now and then on a whim. */
+  private crossing(): Action | null {
+    const w = this.w, nb = w.neighbors;
+    if (!nb || (!nb.left && !nb.right) || this.on === null || !this.cdOk('cross')) return null;
+    let side: 1 | -1 | 0 = 0;
+    if (this.offT >= 25 && w.userIdleSec < 90 && (this.offSide < 0 ? nb.left : nb.right)) side = this.offSide;
+    else if (this.rng() < 0.04) side = nb.left && nb.right ? (this.rng() < 0.5 ? -1 : 1) : nb.left ? -1 : 1;
+    if (side === 0) return null;
+    const floor = this.floorY();
+    if (this.on !== 'floor') {
+      const hop = this.hopTo('floor', floor, clamp(this.pos.x, this.w.screen.x + EDGE + 10, this.w.screen.x + this.w.screen.w - EDGE - 10), []);
+      return hop;                                                       // down to the floor first; the next decision carries on
+    }
+    this.cd.cross = w.t + 150;
+    const [lo, hi] = this.span();
+    return this.mk('cross', 'walk', 60, { speed: SPEED.walk * 1.8, targetX: side > 0 ? hi : lo, system: true, onEnd: () => this.requestCross(side as 1 | -1) });
+  }
+
   /** Edge-tracking bookkeeping and the head tilt toward the pointer (a deadzone, and eased, so nothing jitters). */
   private trackHead(dt: number) {
     const w = this.w;
+    const sc = w.screen;
+    const side: 1 | -1 | 0 = w.cursor.x < sc.x ? -1 : w.cursor.x > sc.x + sc.w ? 1 : 0;
+    this.offT = side !== 0 && side === this.offSide ? this.offT + dt : 0;
+    this.offSide = side;
     const onActive = typeof this.on === 'number' && this.on === w.activeWindow;
     const off = Math.abs(w.cursor.x - this.pos.x) > 140 && w.cursorIdleSec < 3;
     this.trackT = onActive && off ? this.trackT + dt : 0;
@@ -240,7 +305,6 @@ export class Lulu {
     // looks straight out of the screen, which reads as staring at the user).
     let eye: { x: number; y: number } | null = null;
     if (pl && (n === 'planewatch' || n === 'planefall')) eye = pl;
-    else if (n === 'motewatch') eye = this.props.nearestMote({ pos: this.pos, facing: this.facing, surfaceY: this.pos.y, loafing: false, sleeping: false }, 900);
     if (eye) {
       const el = Math.atan2(this.pos.y - 40 - eye.y, Math.max(60, Math.abs(eye.x - this.pos.x)));
       target = -this.facing * clamp(el * 0.45, -0.05, 0.3);
@@ -319,6 +383,7 @@ export class Lulu {
 
   private handleInput(input: Input) {
     if (input.ball !== undefined) this.ball = input.ball;
+    if (this.crossWait && (input.arrive || input.crossFail)) this.endCross(input.crossFail ? null : input.arrive ?? null);
     // A press and release that land in the same frame are a tap, not a pick-up (else she would stay stuck to the cursor).
     if (input.pickUp && !input.drop) {
       if (this.action.name === 'sleep') this.groggy = true;
@@ -749,6 +814,7 @@ export class Lulu {
       pos: this.pos, facing: this.facing, surfaceY: this.pos.y,
       loafing: a.pose === 'loaf' && this.on !== null && a.name !== 'carried',
       sleeping: a.name === 'sleep' || a.name === 'nap',
+      eyesClosed: a.pose === 'sleep' && this.on !== null && a.name !== 'carried',
     };
   }
 
@@ -893,23 +959,36 @@ export class Lulu {
     const me = this.me();
     // airplane
     const pl = this.props.plane;
-    if (pl && pl.batted === null && !w.laser && w.t >= this.petUntil && Math.hypot(w.cursor.x - this.pos.x, w.cursor.y - this.pos.y) > 260 && this.v < 8 && this.on !== null && this.canAct() && a.name !== 'planewatch' && a.name !== 'bat' && a.name !== 'planefall'
+    if (pl && pl.batted === null && !w.laser && w.t >= this.petUntil && Math.hypot(w.cursor.x - this.pos.x, w.cursor.y - this.pos.y) > 260 && this.v < 8 && this.on !== null && this.canAct() && a.name !== 'planewatch' && a.name !== 'bat' && a.name !== 'planefall' && this.queue.length === 0
       && this.cdOk('planewatch') && this.props.planeNear(me)) {
       this.cd.planewatch = now + 40;
       this.queue = [];
-      this.startNow(this.mk('planewatch', 'stand', 14, { system: true }));
+      this.startNow(this.mk('planewatch', 'stand', 22, { system: true }));
     }
     if (a.name === 'planewatch') {
-      if (!pl || pl.batted !== null || w.laser) { this.queue = []; this.startNow(this.mk('tail', 'tail', 1.4, { system: true })); }
+      if (!pl || pl.batted !== null || w.laser) { if (this.braking(a)) return; this.queue = []; this.startNow(this.mk('tail', 'tail', 1.4, { system: true })); }
       else {
         if (Math.hypot(w.cursor.x - this.pos.x, w.cursor.y - this.pos.y) < 200 && w.cursorIdleSec < 2) {
+          if (this.braking(a)) return;
           this.queue = []; this.startNow(this.mk('ear', 'ear', 0.6, { system: true }));        // a hand is nearby: that wins
           return;
         }
+        if (a.ending) return;
         this.facing = pl.x >= this.pos.x ? 1 : -1;
+        // She gets under the glide path: where it will cross the height she can leap to, trotting if it is far off.
+        const sc = w.screen;
+        const [plo, phi] = this.span();
+        const tHit = pl.vy > 8 ? clamp((this.pos.y - 190 - pl.y) / pl.vy, 0, 8) : 3;
+        const aim = clamp(pl.x + pl.vx * tHit, Math.max(plo, sc.x + 60), Math.min(phi, sc.x + sc.w - 60));
+        const aimGap = aim - this.pos.x;
+        if (!w.typing && !w.reduceMotion) {
+          a.pose = 'walk';
+          a.speed = Math.abs(aimGap) > 420 || (a.speed ?? 0) > SPEED.trot - 1 && Math.abs(aimGap) > 200 ? SPEED.trot : SPEED.walk * 1.4;
+          if (a.targetX === undefined || Math.abs(aim - a.targetX) > 40) a.targetX = aim;     // only re-aim for a real change, so she does not dither
+        } else { a.pose = 'stand'; a.speed = undefined; a.targetX = undefined; }
         if (pl.y >= this.pos.y - 240 && Math.abs(pl.x - this.pos.x) < 150 && this.cdOk('bat')) {
           this.cd.bat = now + 60;
-          this.queue = [this.mk('land', 'land', 0.4, { system: true }), this.mk('planefall', 'stand', 5, { system: true }), this.mk('planesniff', 'crouch', 1.1, { system: true, mood: 'playful' }), this.mk('tail', 'tail', 1.6, { system: true }), this.mk('sit', 'sit', 2.5)];
+          this.queue = [this.mk('land', 'land', 0.4, { system: true }), this.mk('planefall', 'stand', 5, { system: true }), this.mk('planesniff', 'crouch', 1.1, { system: true, mood: 'playful' }), this.planePaw(), this.mk('tail', 'tail', 1.6, { system: true }), this.mk('sit', 'sit', 2.5)];
           this.startNow(this.mk('bat', 'jump', 0.7, { system: true, mood: 'playful', fire: { at: 0.32, fn: () => this.props.batPlane(this.facing) } }));
         }
       }
@@ -934,6 +1013,19 @@ export class Lulu {
       this.queue = [this.mk('bflyblink', 'blink', 1.4, { system: true }), this.mk('bflywatch', 'watch', 3.5, { system: true }), resume];
       this.startNow(this.mk('ear', 'ear', 0.7, { system: true }));
     }
+  }
+
+  /** A last pounce on the fallen plane: a paw sends it skidding a little way across the floor. */
+  private planePaw(): Action {
+    const paw: Action = this.mk('planepaw', 'pounce', 1.1, { system: true, mood: 'playful', onEnd: () => this.props.nudgePlane(this.facing) });
+    paw.fire = { at: 0.02, fn: () => {
+      const pp = this.props.plane;
+      if (!pp) return;
+      this.facing = pp.x >= this.pos.x ? 1 : -1;
+      paw.speed = SPEED.pounce * 0.4;
+      paw.targetX = clamp(pp.x - this.facing * 28, this.w.screen.x + 60, this.w.screen.x + this.w.screen.w - 60);
+    } };
+    return paw;
   }
 
   /** A dry spot: the floor under a window that hangs well above it. Null when there is none. */
@@ -965,7 +1057,13 @@ export class Lulu {
     return a + this.rng() * (b - a);
   }
 
+  /** Stretches and yawns are rare, whatever scripted chain asks for them: one every ~2 minutes, else a slow blink. */
+  private limberUntil = -1;
   private beginAction(a: Action) {
+    if (a.pose === 'stretch' || a.pose === 'yawn') {
+      if (this.w.t < this.limberUntil) { a.pose = 'blink'; a.dur = Math.min(a.dur, 1.4); }
+      else this.limberUntil = this.w.t + this.range(110, 160);
+    }
     if (a.targetX === undefined || !a.speed) this.v = 0;
     this.action = a;
     this.actionT = 0;
@@ -1025,7 +1123,8 @@ export class Lulu {
       action: this.action.name,
       mood: this.action.mood ?? 'gentle',
       meow: this.meow,
-      visible: !this.hidden,
+      visible: !this.hidden && !this.crossWait,
+      cross: this.crossWait?.side ?? 0,
       standingOn: this.on,
       warm: this.warmth(),
       groundY: this.groundBelow(),
@@ -1037,7 +1136,8 @@ export class Lulu {
     const b = this.beam();
     if (!b.active) return 0;
     const d = Math.abs(this.pos.x - beamXAt(b, this.pos.y, this.floorY()));
-    return b.strength * Math.max(0, 1 - d / (b.width * 0.6));
+    const e = Math.min(1, Math.max(0, (b.width * 0.5 - d) / (b.width * 0.25)));   // full sun in the middle, feathered at the sides
+    return b.strength * e * e * (3 - 2 * e);
   }
 
   /** y of whatever she would land on if she dropped now (her own y when she is standing). */
@@ -1116,7 +1216,7 @@ export class Lulu {
         this.skidV = this.v; this.skidDir = this.vdir;          // hand the speed to the skid that follows
         this.v = 0;
         this.done = true;
-      } else if (dist <= Math.max(step, 1.5)) {
+      } else if (dist <= 1.5 || (dist <= step && this.v <= 60)) {      // arrived (a target that jumps in under a fast stride is passed, then eased back to)
         this.pos.x = target;
         this.v = 0;
         this.done = true;
@@ -1176,7 +1276,6 @@ export class Lulu {
     const w = this.w;
     const now = w.t;
     const still = w.typing || w.reduceMotion;
-    const night = w.hour >= 23 || w.hour < 6;
     const [lo, hi] = this.span();
     const [rlo, rhi] = this.roam();
 
@@ -1226,7 +1325,7 @@ export class Lulu {
     }
 
     // The user has gone away: a light nap (loaf or lie) until they are back.
-    if (w.userIdleSec >= (night ? 30 : 60)) {
+    if (w.userIdleSec >= 60) {
       // If there is warm light on her ledge she takes her nap in it.
       const sun = !windingDown ? this.beamSpot() : null;
       if (sun !== null) {
@@ -1303,6 +1402,9 @@ export class Lulu {
       return this.mk('peek', this.rng() < 0.7 ? 'watch' : 'crouch', this.range(4, 7));
     }
 
+    // More than one display: she follows the user across, or strolls over by herself.
+    if (!still && !windingDown) { const x = this.crossing(); if (x) return x; }
+
     // Follow the user's working window, like a cat following you around the house.
     if (!still && !windingDown && w.activeWindow !== null && w.activeWindow !== this.on && this.cdOk('follow') && this.rng() < 0.5) {
       const win = w.windows.find((v) => v.id === w.activeWindow);
@@ -1327,7 +1429,7 @@ export class Lulu {
     }
 
     // Rare: zoomies. A burst along the ledge, a skid, a frozen stare, then a leap to the next window (or one more dash).
-    if (!still && !windingDown && zoomiesHour(this.clock()) && this.on !== null && rhi - rlo > 400 && this.cdOk('zoom') && this.rng() < 0.05) {
+    if (!still && !windingDown && this.on !== null && rhi - rlo > 400 && this.cdOk('zoom') && this.rng() < (zoomiesHour(this.clock()) ? 0.1 : 0.04)) {
       this.cd.zoom = now + 180;
       const dir1 = this.pos.x - rlo > rhi - this.pos.x ? -1 : 1;
       const t1 = clamp(this.pos.x + dir1 * this.range(280, 520), rlo, rhi);
@@ -1342,26 +1444,6 @@ export class Lulu {
           this.mk('sit', 'sit', this.range(2, 3.5)), this.mk('groom', 'groom', 4)];
       }
       return this.mk('zoom', 'run', 10, { speed: SPEED.zoom * 0.8, targetX: t1, mood: 'playful' });
-    }
-
-    // Fireflies at dusk: she watches them drift, and once in a long while lazily pounces.
-    if (!still && !windingDown && this.on !== null && this.cdOk('mote')) {
-      const m = this.props.nearestMote(this.me());
-      if (m && this.rng() < 0.5) {
-        this.cd.mote = now + 25;
-        const dir: 1 | -1 = m.x >= this.pos.x ? 1 : -1;
-        if (this.cdOk('motepounce') && this.rng() < 0.2) {
-          this.cd.motepounce = now + 600;
-          this.queue = [
-            this.mk('motecrouch', 'crouch', 0.9, { mood: 'playful', faceX: m.x }),
-            this.mk('pounce', 'pounce', 3, { speed: SPEED.pounce * 0.6, targetX: clamp(this.pos.x + dir * Math.min(Math.abs(m.x - this.pos.x), 260), lo, hi), mood: 'playful' }),
-            this.mk('sit', 'sit', 1.8),
-          ];
-          return this.mk('motewatch', 'stand', 1.4, { faceX: m.x });
-        }
-        this.queue = [this.mk('ear', 'ear', 0.7)];
-        return this.mk('motewatch', 'stand', this.range(3, 5), { faceX: m.x });
-      }
     }
 
     // An autumn leaf on the Dock: she stalks it and bats it.
@@ -1386,8 +1468,13 @@ export class Lulu {
     }
 
     // Listening, not dancing: stillness with ears turned.
-    if (w.music === 'playing' && !w.typing && !w.reduceMotion && this.rng() < 0.45) {
-      return this.mk('listen', 'listen', this.range(8, 14));
+    // With music on she chills: mostly lying or loafing still, with slow blinks and the odd ear turn. No bobbing.
+    if (w.music === 'playing' && !w.typing && !w.reduceMotion && this.rng() < 0.5) {
+      const r = this.rng();
+      if (r < 0.35) return this.mk('listen', 'listen', this.range(8, 14));
+      if (r < 0.75) { this.queue = [this.mk('slowblink', 'blink', 2.4)]; return this.mk('chill', 'lie', this.range(8, 14)); }
+      this.queue = [this.mk('ear', 'ear', 0.9)];
+      return this.mk('chill', 'loaf', this.range(8, 14));
     }
 
     // Ordinary idling.
@@ -1395,26 +1482,38 @@ export class Lulu {
     const pool = IDLE.filter(
       (d) => d.name !== this.lastIdle && (this.cd[d.name] ?? 0) <= now && (!(still || windingDown) || d.still)
       && !(d.move && handNear),   // a hand resting on her: she stays for it instead of wandering off
-    ).map((d) => ({ d, w: d.w * (night && (d.name === 'lie' || d.name === 'loaf') ? 2 : 1) }));
+    ).map((d) => ({ d, w: d.w * (d.move ? 1 : 0.55) }));   // she is a walker: the still things are chosen about half as often, at any hour
     const pick = this.pickWeighted(pool).d;
     this.lastIdle = pick.name;
     if (pick.cd) this.cd[pick.name] = now + pick.cd;
 
     if (pick.move) {
-      const dist = pick.move === 'walk' ? this.range(150, 450) : this.range(220, 560);
-      for (let i = 0; i < 6; i++) {
-        const dir = this.rng() < 0.5 ? -1 : 1;
-        const tx = clamp(this.pos.x + dir * dist, rlo, rhi);
-        if (Math.abs(tx - this.pos.x) > 40 && !this.inNoGo(tx)) {
-          return this.mk(pick.name, pick.pose, 30, {
-            speed: (pick.move === 'walk' ? SPEED.walk : SPEED.trot) * this.range(0.85, 1.15),
-            targetX: tx,
-            mood: pick.move === 'trot' ? 'playful' : 'gentle',
-          });
+      const leg = (from: number, kind: 'walk' | 'trot', prefer: 1 | -1 | 0): { tx: number; act: Action } | null => {
+        const dist = kind === 'walk' ? this.range(220, 560) : this.range(260, 620);
+        for (let i = 0; i < 6; i++) {
+          const dir: 1 | -1 = prefer && i < 3 ? prefer : this.rng() < 0.5 ? -1 : 1;
+          const tx = clamp(from + dir * dist, rlo, rhi);
+          if (Math.abs(tx - from) > 40 && !this.inNoGo(tx)) {
+            return { tx, act: this.mk(kind, kind, 30, { speed: (kind === 'walk' ? SPEED.walk : SPEED.trot) * this.range(0.9, 1.2), targetX: tx, mood: kind === 'trot' ? 'playful' : 'gentle' }) };
+          }
         }
+        return null;
+      };
+      const first = leg(this.pos.x, pick.move, 0);
+      if (first) {
+        // She rarely walks just once: more often than not she carries on across the ledge, then turns back.
+        const tail: Action[] = [];
+        let at = first.tx, dir: 1 | -1 = first.tx >= this.pos.x ? 1 : -1;
+        for (let n = 0; n < 2 && !still && this.rng() < (n === 0 ? 0.6 : 0.35); n++) {
+          const nx = leg(at, 'walk', this.rng() < 0.55 ? dir : (-dir as 1 | -1));
+          if (!nx) break;
+          tail.push(nx.act); dir = nx.tx >= at ? 1 : -1; at = nx.tx;
+        }
+        this.queue = tail;
+        return first.act;
       }
       this.lastIdle = 'sit';
-      return this.mk('sit', 'sit', this.range(3, 7));
+      return this.mk('sit', 'sit', this.range(2, 4));
     }
     const [a, b] = pick.dur ?? [3, 6];
     return this.mk(pick.name, pick.pose, this.range(a, b));

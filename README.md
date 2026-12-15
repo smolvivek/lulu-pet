@@ -31,6 +31,7 @@ Lulu is a companion, not an assistant. There is nothing to feed, nothing to tidy
 - **Follows your work** (Mac). When you switch windows she may hop onto the new one and ride along if you drag it. She stays still while you type.
 - **Sleeps when you leave.** Step away for a minute (half a minute late at night) and she curls up. Come back and she wakes with a stretch and a yawn.
 - **Plays if you want.** Click her and she meows. Drag her up by the scruff and drop her. Double-click and she chases a ball. Leave the cursor alone for a while and she may stalk it and pounce.
+- **Follows you across displays.** With two or more screens side by side, she walks off the edge and steps in from the far side of the next one, when you've been working over there or when she fancies a stroll. Displays stacked above or below are skipped.
 - **Stays out of the way.** Clicks pass straight through her to your apps, except when you click Lulu herself. She hides when an app goes fullscreen and uses very little power.
 
 ## Install

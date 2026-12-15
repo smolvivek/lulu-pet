@@ -1,19 +1,19 @@
 // Sprite renderer.
-// Every pose is a single hand-drawn image from the 22-pose character sheet (public/sprites/v2, described by
-// sprites.json). Walk, trot and run alternate between two drawings and add a bob and lean in code; blinks,
+// Every pose is a single hand-drawn image from the v3 character sheets (public/sprites/v3, cut by scripts/cut_sheets.py, described by
+// sprites.json). Walk is an eight-frame cycle drawn natively for each direction; trot and run are four frames; blinks,
 // breathing, squash and stretch, and the carry sway are all canvas transforms. Art faces right; left is a mirror.
 import type { Frame } from '../engine/types.ts';
-import { drawShadows, lightFor } from './atmosphere.ts';
+import { drawShadows, drawSunGlow, lightFor } from './atmosphere.ts';
 import manifest from './sprites.json';
 
-type Piece = { w: number; h: number; ax: number };
+type Piece = { w: number; h: number; ax: number; lift?: number; s?: number };   // s: size relative to the other sheets
 const PIECES = manifest.pieces as Record<string, Piece>;
 const POSES = manifest.poses as Record<string, string[]>;
 const SCALE = manifest.scale;             // screen px per sheet px
-const CYCLE_PX = 62;                       // screen px per two-step gait cycle (about two steps a second at walking pace)
+const CYCLE_PX = 36;                       // screen px per two-step gait cycle (about two steps a second at walking pace)
 
 const IMAGES: Record<string, HTMLImageElement> = Object.fromEntries(
-  Object.keys(PIECES).map((k) => { const i = new Image(); i.src = `/sprites/v2/${k}.png?v=defringe1`; return [k, i]; }),
+  Object.keys(PIECES).map((k) => { const i = new Image(); i.src = `/sprites/v3/${k}.png?v=14`; return [k, i]; }),
 );
 const ready = () => Object.values(IMAGES).every((i) => i.complete && i.naturalWidth);
 
@@ -23,7 +23,8 @@ let phase = 0, lastX: number | null = null, lastT = 0;
 /** draw one piece with its feet (bottom, anchored at the paws) on the origin */
 function piece(ctx: CanvasRenderingContext2D, key: string) {
   const im = IMAGES[key], m = PIECES[key]; if (!im || !m) return;
-  ctx.drawImage(im, -m.ax * SCALE, -m.h * SCALE, m.w * SCALE, m.h * SCALE);
+  const k = SCALE * (m.s ?? 1);
+  ctx.drawImage(im, -m.ax * k, -(m.h + (m.lift ?? 0)) * k, m.w * k, m.h * k);
 }
 /** a pose's drawing; `i` picks between the alternating frames of a gait */
 function pose(ctx: CanvasRenderingContext2D, name: string, i = 0) {
@@ -62,25 +63,14 @@ function drawSprite(ctx: CanvasRenderingContext2D, f: Frame, t: number) {
   const bob = Math.abs(Math.sin(phase * Math.PI * 2));
 
   switch (p) {
-    case 'walk':
+    case 'walk': {
       if (f.action === 'stalk') ctx.scale(1.03, 0.92);                                                         // low, creeping
-      // Only one drawing is a true side-view stride (the other is her standing head-on), so the gait is done in code:
-      // a double-step bob, a gentle rock, and a slight stretch on each stride.
-      ctx.translate(0, -bob * 2.2); ctx.rotate(Math.sin(phase * Math.PI * 2) * 0.022);
-      ctx.scale(1 + Math.sin(phase * Math.PI * 4) * 0.018, 1);
-      pose(ctx, 'walk', 0); break;
-    case 'trot':
-      // one side-view drawing, driven in code: quick double bob, forward lean, a little stretch per stride
-      ctx.translate(0, -bob * 3.4); ctx.rotate(0.03 + Math.sin(phase * Math.PI * 2) * 0.02);
-      ctx.scale(1 + Math.sin(phase * Math.PI * 4) * 0.022, 1 - Math.sin(phase * Math.PI * 4) * 0.012);
-      pose(ctx, 'trot', 0); break;
-    case 'run': {
-      // the gallop drawing alone (the other frame was a front-on pounce and made the run flicker): gather and extend
-      const g = Math.sin(phase * Math.PI * 2);
-      ctx.translate(0, -(0.5 + 0.5 * g) * 8); ctx.rotate(0.03 - g * 0.04);
-      ctx.scale(1 + g * 0.045, 1 - g * 0.03);
-      pose(ctx, 'run', 0); break;
+      // Eight drawn steps (v3 walk sheet n1-n8): body registered to one anchor, hind legs alternate. Art faces right; left is the mirror.
+      pose(ctx, 'walkR', Math.floor(phase * 8));
+      break;
     }
+    case 'trot': pose(ctx, 'trot', Math.floor(phase * 4)); break;   // four drawn trot frames
+    case 'run': pose(ctx, 'run', Math.floor(phase * 4)); break;     // four drawn gallop frames (airborne ones keep their lift)
     case 'stand': ctx.scale(1, breathe(1.8, 0.01)); pose(ctx, 'stand'); break;
     case 'crouch': {
       if (f.action === 'brace') { const e = Math.min(1, pt / 0.25); ctx.scale(1 + 0.08 * e, 1 - 0.14 * e); }   // anticipation squash
@@ -107,7 +97,9 @@ function drawSprite(ctx: CanvasRenderingContext2D, f: Frame, t: number) {
       ctx.translate(0, -PIVOT); ctx.rotate(f.swing * f.facing); ctx.translate(0, PIVOT);
       pose(ctx, 'carried'); break;
     }
-    case 'sleep': ctx.scale(1, f.action === 'sleep' ? deepBreath : breathe(1.6, 0.015)); pose(ctx, 'sleep'); break;
+    case 'sleep':
+      if (f.props.some((q) => q.kind === 'mote' && q.v === 1)) ctx.rotate(Math.sin(t * 7) * 0.012);     // a firefly at her nose: a faint twitch, eyes still shut
+      ctx.scale(1, f.action === 'sleep' ? deepBreath : breathe(1.6, 0.015)); pose(ctx, 'sleep'); break;
     case 'lie': ctx.scale(1, f.petting ? calm() : breathe(1.8, 0.01)); pose(ctx, 'lie'); break;
     case 'loaf': ctx.scale(1, f.petting ? calm() : breathe(1.8, 0.01)); pose(ctx, 'loaf'); break;
     case 'groom': pose(ctx, 'groom'); break;
@@ -155,6 +147,7 @@ export function drawLulu(ctx: CanvasRenderingContext2D, f: Frame, t: number, clo
     }
   }
   const L = lightFor(clock, f.warm);
+  if (L.glow) drawSunGlow(ctx, f, L.glow);
   if (!L.wash && !L.rim && L.opacity === 1) { drawSprite(ctx, f, t); return; }
 
   // Draw her on a small offscreen canvas so tints only touch her own pixels.

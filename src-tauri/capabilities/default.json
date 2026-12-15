@@ -2,5 +2,5 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "windows": ["main"],
-  "permissions": ["core:default", "core:window:allow-set-ignore-cursor-events", "core:window:allow-cursor-position", "core:window:allow-outer-position", "core:window:allow-scale-factor", "core:window:allow-hide", "core:window:allow-show"]
+  "permissions": ["core:default", "core:window:allow-set-ignore-cursor-events", "core:window:allow-cursor-position", "core:window:allow-outer-position", "core:window:allow-scale-factor", "core:window:allow-hide", "core:window:allow-show", "core:window:allow-available-monitors", "core:window:allow-current-monitor", "core:window:allow-set-position", "core:window:allow-set-size", "core:window:allow-unmaximize"]
 }

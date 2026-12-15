@@ -548,7 +548,7 @@ test('trophy: left after an hour away (when allowed), cleared with a chirp when 
   const l = new Lulu({ seed: 2 });
   run(l, 8, () => ({ clock: 17.4, hour: 17, userIdleSec: 0 }));
   run(l, 20, (t) => ({ clock: 17.4, hour: 17, userIdleSec: 3700, t: 10 + t }));
-  const fr = run(l, 10, (t) => ({ clock: 17.4, hour: 17, userIdleSec: 0, trophyOk: true, t: 40 + t }));
+  const fr = run(l, 14, (t) => ({ clock: 17.4, hour: 17, userIdleSec: 0, trophyOk: true, t: 40 + t }));
   assert.ok(fr.some((f) => f.props.some((p) => p.kind === 'trophy')), 'no trophy');
   assert.ok(names(fr).includes('proud'), names(fr).join());
   const f = l.step(world({ t: 60, clock: 17.4, hour: 17, userIdleSec: 3 }), { trophy: true }, 1 / 30);
@@ -584,15 +584,111 @@ test('seasons: leaf in autumn, snow on a loafing head in winter, none out of sea
   assert.ok(seen(0, 'flake', 120, () => ({ focus: 'running' as const })), 'no snow');
 });
 
-test('fireflies at dusk: about four circling her head, none at noon', () => {
-  const fr = run(new Lulu({ seed: 3 }), 120, () => ({ clock: 19.5, hour: 19, userIdleSec: 0 }));
+const moteOn = (f: Frame, a = 0.05) => f.props.some((p) => p.kind === 'mote' && p.a > a);
+
+test('fireflies keep watch only while she sleeps with her eyes shut', () => {
+  const night = () => ({ clock: 23.5, hour: 23, userIdleSec: 600 });
+  const fr = run(new Lulu({ seed: 3 }), 150, night);
   const max = Math.max(...fr.map((f) => f.props.filter((p) => p.kind === 'mote').length));
   assert.ok(max >= 3 && max <= 4, `max motes ${max}`);
-  const last = fr[fr.length - 1]!;
-  for (const m of last.props.filter((p) => p.kind === 'mote')) {
-    assert.ok(Math.hypot(m.x - last.pos.x, m.y - (last.pos.y - 64)) < 140, `firefly ${Math.round(m.x - last.pos.x)},${Math.round(m.y - last.pos.y)} is not near her head`);
+  assert.equal(fr.at(-1)!.pose, 'sleep');
+  // never while she is up, sitting, loafing or lying: only in the closed-eyes drawing
+  for (const f of fr) if (moteOn(f)) assert.equal(f.pose, 'sleep', `a firefly while she was ${f.pose}`);
+  // and they stay close to her head
+  for (const f of fr.filter((f) => f.pose === 'sleep')) {
+    for (const m of f.props.filter((p) => p.kind === 'mote' && p.a > 0.3)) assert.ok(Math.hypot(m.x - f.pos.x, m.y - (f.pos.y - 34)) < 200, 'firefly strayed from her');
   }
-  assert.ok(!run(new Lulu({ seed: 3 }), 120, () => ({ clock: 12.5, hour: 12 })).some((f) => f.props.some((p) => p.kind === 'mote')));
+  // awake at dusk (loafing, lying, sitting): none
+  assert.ok(!run(new Lulu({ seed: 3 }), 120, () => ({ clock: 19.5, hour: 19, userIdleSec: 600 })).some((f) => moteOn(f, 0)));
+  // noon, in the morning sleep window: none, unless the tray switch is on
+  assert.ok(!run(new Lulu({ seed: 3 }), 120, () => ({ clock: 9.5, hour: 9, userIdleSec: 0 })).some((f) => moteOn(f, 0)));
+  assert.ok(run(new Lulu({ seed: 3 }), 120, () => ({ clock: 9.5, hour: 9, userIdleSec: 0, fireflies: true })).some((f) => moteOn(f)));
+});
+
+test('the moment her eyes open the fireflies go', () => {
+  const l = new Lulu({ seed: 3 });
+  const asleep = run(l, 100, () => ({ clock: 23.5, hour: 23, userIdleSec: 600 }));
+  assert.ok(moteOn(asleep.at(-1)!), 'no fireflies while she slept');
+  const fr = run(l, 6, (t) => ({ clock: 23.5, hour: 23, userIdleSec: 600, t: 100 + t }), (t) => ({ click: t < 0.1 }));
+  const woke = fr.findIndex((f) => f.pose !== 'sleep');
+  assert.ok(woke >= 0, 'a click never woke her');
+  // within half a second of the eyes opening every one of them has faded away
+  for (const f of fr.slice(woke + 15)) assert.ok(!moteOn(f), 'a firefly outlived her sleep');
+});
+
+test('a firefly sometimes comes to hover at her nose while she sleeps', () => {
+  const fr = run(new Lulu({ seed: 3 }), 150, () => ({ clock: 23.5, hour: 23, userIdleSec: 600 }));
+  assert.ok(fr.some((f) => f.props.some((p) => p.kind === 'mote' && p.v === 1)), 'none visited her nose');
+});
+
+test('she walks a lot, at any hour of the day', () => {
+  for (const clock of [3, 7, 13, 18.5, 21]) {
+    const fr = run(new Lulu({ seed: 2 }), 300, () => ({ clock, hour: Math.floor(clock), userIdleSec: 0, cursorIdleSec: 0 }));
+    const walking = fr.filter((f) => ['walk', 'trot', 'run'].includes(f.pose) && f.action !== 'zoom').length / fr.length;
+    assert.ok(walking > 0.3, `at ${clock}h she walked only ${(walking * 100).toFixed(0)}% of the time`);
+  }
+});
+
+test('music: she perks up, then chills lying or loafing, and never bobs', () => {
+  const l = new Lulu({ seed: 4 });
+  run(l, 10, () => ({ clock: 18.2, hour: 18, userIdleSec: 0 }));
+  const fr = run(l, 120, (t) => ({ clock: 18.2, hour: 18, userIdleSec: 0, music: 'playing' as const, t: 10 + t }));
+  const a = names(fr);
+  assert.ok(a.includes('ear') && a.includes('listen'), a.join());
+  assert.ok(a.includes('chill'), 'she never settled down to the music');
+  assert.ok(fr.every((f) => !('groove' in f) && !('beat' in f)));
+});
+
+test('two displays: she follows the pointer across, steps out of sight, and walks in from the far edge', () => {
+  const l = new Lulu({ seed: 3 });
+  const over = (t: number) => ({ clock: 18.2, hour: 18, neighbors: { left: false, right: true }, cursor: { x: SCREEN.w + 300, y: 400 }, cursorIdleSec: 0, userIdleSec: 0, t });
+  const dt = 1 / 30;
+  let t = 0, prev: Frame | null = null, f: Frame | null = null;
+  for (; t < 200; t += dt) { prev = f; f = l.step(world(over(t)), {}, dt); if (f.cross) break; }
+  assert.equal(f!.cross, 1, 'she never walked off toward the pointer');
+  assert.equal(f!.visible, false);
+  assert.ok(prev!.pos.x > SCREEN.w - 80, `left the screen from x=${prev!.pos.x}`);
+  assert.equal(prev!.standingOn, 'floor');
+  // the host moves the overlay: she steps in from the left edge of the new screen
+  const a = l.step(world({ ...over(t), cursor: { x: 400, y: 400 } }), { arrive: -1 }, dt);
+  assert.ok(a.visible && a.cross === 0 && a.standingOn === 'floor');
+  assert.ok(a.pos.x < 40, `arrived at x=${a.pos.x}`);
+  let last = a;
+  for (let k = 1; k < 120; k++) last = l.step(world({ ...over(t + k * dt), cursor: { x: 400, y: 400 } }), {}, dt);
+  assert.ok(last.pos.x > a.pos.x + 60, 'she did not walk in');
+});
+
+test('two displays: no answer from the host, or no neighbour, and she simply carries on', () => {
+  const l = new Lulu({ seed: 3 });
+  const over = (t: number) => ({ clock: 18.2, hour: 18, neighbors: { left: false, right: true }, cursor: { x: SCREEN.w + 300, y: 400 }, cursorIdleSec: 0, userIdleSec: 0, t });
+  const dt = 1 / 30;
+  let t = 0, f: Frame | null = null;
+  for (; t < 200; t += dt) { f = l.step(world(over(t)), {}, dt); if (f.cross) break; }
+  assert.ok(f!.cross, 'never asked');
+  f = l.step(world(over(t)), { crossFail: true }, dt);
+  assert.ok(f.visible && f.cross === 0, 'stuck off screen');
+  // silence from the host: she gives up after a few seconds
+  const l2 = new Lulu({ seed: 3 });
+  for (t = 0; t < 200; t += dt) { f = l2.step(world(over(t)), {}, dt); if (f.cross) break; }
+  for (let k = 0; k < 150; k++) f = l2.step(world(over(t + k * dt)), {}, dt);
+  assert.ok(f!.visible, 'still waiting after 5 s');
+  // a single display never asks
+  const solo = run(new Lulu({ seed: 3 }), 900, () => ({ clock: 18.2, hour: 18, cursor: { x: SCREEN.w + 300, y: 400 }, cursorIdleSec: 0 }));
+  assert.ok(solo.every((f) => f.cross === 0 && f.visible));
+});
+
+test('airplane: she gets under its path, bats it, then paws it along the floor', () => {
+  const win = { id: 1, x: 100, y: 330, w: 1200, h: 500 };
+  let moved = false, paw = false;
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
+    const l = new Lulu({ seed });
+    const fr = run(l, 3600, (t) => ({ month: 6, clock: 17.4, hour: 17, userIdleSec: 0, windows: [win], activeWindow: 1, t, cursor: { x: 20, y: 880 }, cursorIdleSec: 30 }));
+    if (fr.some((f, i) => f.action === 'planewatch' && i > 0 && Math.abs(f.pos.x - fr[i - 1]!.pos.x) > 0.5)) moved = true;
+    if (names(fr).includes('planepaw')) paw = true;
+    if (moved && paw) break;
+  }
+  assert.ok(moved, 'she never went to meet the plane');
+  assert.ok(paw, 'she never pawed the fallen plane');
 });
 
 test('spring butterfly lands while she naps: ear twitch, blink, watch', () => {
@@ -641,4 +737,21 @@ test('flow sparkle beside her while she loafs after long steady work', () => {
   const fr = run(new Lulu({ seed: 3 }), 60, () => ({ flow: true, focus: 'running' as const, clock: 17.4, hour: 17, userIdleSec: 0 }));
   assert.ok(fr.some((f) => f.props.some((p) => p.kind === 'sparkle')));
   assert.ok(!run(new Lulu({ seed: 3 }), 60, () => ({ focus: 'running' as const, clock: 17.4, hour: 17, userIdleSec: 0 })).some((f) => f.props.some((p) => p.kind === 'sparkle')));
+});
+
+test('stretches and yawns stay rare: never more than one per ~100s, however the day goes', () => {
+  const l = new Lulu(7);
+  const t0 = 0, starts: number[] = [];
+  let prev = '';
+  // an awkward day: she naps, is woken, naps again, and music starts and stops
+  let t = t0;
+  for (let i = 0; i < 60 * 40 * 20; i++, t += 0.05) {
+    const idle = (Math.floor(t / 90) % 2) ? 120 : 0;                 // 90s of work, 90s away, repeating
+    const music = (Math.floor(t / 60) % 3 === 0) ? 'playing' : 'stopped';
+    const f = l.step(world({ t, userIdleSec: idle, cursorIdleSec: idle, music: music as World['music'], hour: 18.2 }), {}, 0.05);
+    if ((f.pose === 'stretch' || f.pose === 'yawn') && prev !== 'stretch' && prev !== 'yawn') starts.push(t);
+    prev = f.pose;
+  }
+  assert.ok(starts.length > 3, `expected some (${starts.length})`);
+  for (let i = 1; i < starts.length; i++) assert.ok(starts[i] - starts[i - 1] >= 100, `gap ${(starts[i] - starts[i - 1]).toFixed(0)}s at ${starts[i].toFixed(0)}s`);
 });

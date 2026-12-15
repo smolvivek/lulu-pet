@@ -26,6 +26,8 @@ export interface Me {
   loafing: boolean;
   /** she is in a proper sleep (a butterfly may visit) */
   sleeping: boolean;
+  /** she is asleep with her eyes shut (the sleep drawing): the only time fireflies exist */
+  eyesClosed?: boolean;
   /** free to be watched, distracted, tempted */
   surfaceY: number;
 }
@@ -33,11 +35,11 @@ export interface Me {
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const TAU = Math.PI * 2;
 
-interface Mote { bx: number; by: number; ph: number; age: number; life: number; x: number; y: number; rx: number; ry: number; sp: number; lag: number; cx: number; cy: number; z: number }
+interface Mote { bx: number; by: number; ph: number; age: number; life: number; x: number; y: number; rx: number; ry: number; sp: number; lag: number; cx: number; cy: number; z: number; gone: number; visit: number; vk: number }
 interface Leaf { x: number; y: number; dir: 1 | -1; age: number; rot: number; hit: { vx: number; vy: number; t: number } | null }
 interface Flake { x: number; y: number; ph: number; landed: number | null; dx: number; dy: number }
 interface Butterfly { state: 'in' | 'perch' | 'out'; t: number; x: number; y: number; side: 1 | -1 }
-interface Plane { x: number; y: number; vx: number; vy: number; age: number; batted: number | null; rot: number; landedT?: number; sink?: number; vx0?: number }
+interface Plane { slide?: number; x: number; y: number; vx: number; vy: number; age: number; batted: number | null; rot: number; landedT?: number; sink?: number; vx0?: number }
 interface Ball { x: number; y: number; vx: number; age: number; rot: number; lo: number; hi: number }
 interface Trophy { x: number; y: number; kind: number; surface: Surface; age: number; dx: number }
 
@@ -52,6 +54,9 @@ export class Props {
   trail: Array<{ x: number; y: number }> = [];
   private cd: Record<string, number> = {};
   private trailAt = 0;
+  /** seconds her eyes have been shut, and when the next firefly may come to look at her nose */
+  private closedT = 0;
+  private nextVisit = 0;
   private t = 0;
 
   private rng: () => number;
@@ -72,29 +77,44 @@ export class Props {
     const s = w.screen;
     const month = w.month ?? new Date().getMonth();
 
-    // ---- fireflies: a little swarm that circles her head, trailing a little when she moves
+    // ---- fireflies: they exist only while she sleeps with her eyes shut. A few circle her head, closing in the deeper she
+    // sleeps; now and then one comes down to hover at her nose. The moment her eyes open they wink out.
     const headY = me.pos.y - (me.sleeping ? 34 : 64);
-    if ((Props.twilight(clock) || w.fireflies) && !w.fullscreenApp) {
+    const nose = { x: me.pos.x + me.facing * 48, y: me.pos.y - 34 };
+    this.closedT = me.eyesClosed ? this.closedT + dt : 0;
+    const keep = !!me.eyesClosed && (Props.twilight(clock) || !!w.fireflies) && !w.fullscreenApp;
+    if (keep && this.closedT > 1.5) {
       while (this.motes.length < 4 && this.ok('mote')) {
         this.later('mote', this.range(0.6, 2));
         const side = this.rng() < 0.5 ? -1 : 1;
         this.motes.push({
           bx: 0, by: 0, ph: this.rng() * TAU, age: 0, life: this.range(40, 80), x: me.pos.x + side * 200, y: headY - 60,
           rx: this.range(34, 78), ry: this.range(12, 30), sp: this.range(0.55, 1.5) * (this.rng() < 0.5 ? -1 : 1),
-          lag: this.range(2.2, 4.5), cx: me.pos.x + side * 240, cy: headY - 80, z: 0,
+          lag: this.range(2.2, 4.5), cx: me.pos.x + side * 240, cy: headY - 80, z: 0, gone: 0, visit: 0, vk: 0,
         });
       }
+      if (this.closedT > 8 && this.t >= this.nextVisit && this.motes.length > 1) {
+        this.nextVisit = this.t + this.range(16, 30);
+        const m = this.motes[Math.floor(this.rng() * this.motes.length)]!;
+        if (m.age > 4) m.visit = 4.5;
+      }
     }
+    const tight = 1 - 0.3 * Math.min(1, this.closedT / 25);
     for (const m of this.motes) {
       m.age += dt;
+      m.gone = keep ? Math.max(0, m.gone - dt) : Math.min(1, m.gone + dt / 0.25);   // she woke: gone in a quarter of a second
+      m.visit = Math.max(0, m.visit - dt);
+      m.vk += ((m.visit > 0 && keep ? 1 : 0) - m.vk) * Math.min(1, dt * 1.8);
       m.cx += (me.pos.x - m.cx) * Math.min(1, dt * m.lag);
       m.cy += (headY - m.cy) * Math.min(1, dt * m.lag);
       const a = m.ph + m.age * m.sp, settle = Math.min(1, m.age / 3);
       m.z = Math.cos(a);                                         // which side of her head it is on, for size
-      m.x = m.cx + Math.sin(a) * m.rx * settle + (1 - settle) * 60;
-      m.y = m.cy + Math.cos(a) * m.ry * settle + Math.sin(m.age * 1.9 + m.ph) * 6 - (1 - settle) * 40;
+      const ox = m.cx + Math.sin(a) * m.rx * tight * settle + (1 - settle) * 60;
+      const oy = m.cy + Math.cos(a) * m.ry * tight * settle + Math.sin(m.age * 1.9 + m.ph) * 6 - (1 - settle) * 40;
+      const hx = nose.x + Math.sin(m.age * 2.6) * 6, hy = nose.y - 10 + Math.sin(m.age * 2.1) * 4;
+      m.x = ox + (hx - ox) * m.vk; m.y = oy + (hy - oy) * m.vk;
     }
-    this.motes = this.motes.filter((m) => m.age < m.life);
+    this.motes = this.motes.filter((m) => m.age < m.life && m.gone < 1);
 
     // ---- autumn leaf: a single dry leaf gliding along the Dock now and then
     if (Props.autumn(month) && !this.leaf && this.ok('leaf')) {
@@ -182,7 +202,10 @@ export class Props {
           p.vx *= Math.max(0, 1 - 1.4 * dt);
           p.x += (p.vx + Math.sin(p.batted * 5) * 55) * dt; p.y += p.vy * dt;
           p.rot = Math.sin(p.batted * 5) * 0.7 + p.vx * 0.004;
-        } else { p.y = floorY - 4; p.rot *= 0.9; p.landedT = (p.landedT ?? 0) + dt; }
+        } else {
+          p.y = floorY - 4; p.rot *= 0.9; p.landedT = (p.landedT ?? 0) + dt;
+          if (p.slide) { p.x += p.slide * dt; p.slide *= Math.max(0, 1 - 3.2 * dt); if (Math.abs(p.slide) < 2) p.slide = 0; p.rot += p.slide * dt * 0.01; }
+        }
       } else {
         // a paper glider: nose dips and speeds up, flattens and climbs a little, slows, dips again, drifting down overall
         const ph = p.age * 1.7;
@@ -193,7 +216,7 @@ export class Props {
         p.rot = Math.atan2(p.vy, Math.abs(p.vx)) * 1.1 + Math.sin(ph * 0.5) * 0.06;
         p.x += p.vx * dt; p.y += p.vy * dt;
       }
-      if (p.x < s.x - 80 || p.x > s.x + s.w + 80 || p.y > floorY + 40 || (p.landedT ?? 0) > 2.5 || p.age > 90) this.plane = null;
+      if (p.x < s.x - 80 || p.x > s.x + s.w + 80 || p.y > floorY + 40 || (p.landedT ?? 0) > 9 || p.age > 90) this.plane = null;
     }
 
     // ---- paper ball rolling along a surface
@@ -232,11 +255,6 @@ export class Props {
 
   // ---------------------------------------------------------------- queries
 
-  /** the mote nearest to her that she could plausibly watch */
-  nearestMote(_me: Me, _reach = 520): Mote | null {
-    return null;                                              // they circle her head, so there is nothing to go and look at
-  }
-
   leafNear(me: Me, reach = 300): Leaf | null {
     const lf = this.leaf;
     return lf && !lf.hit && Math.abs(lf.x - me.pos.x) < reach ? lf : null;
@@ -255,6 +273,11 @@ export class Props {
   batPlane(dir: 1 | -1) {
     if (this.plane && this.plane.batted === null) { this.plane.batted = 0; this.plane.vx = dir * 150; this.plane.vy = -130; }
   }
+  /** her paw skids the fallen plane along the floor, and it stays a while longer */
+  nudgePlane(dir: 1 | -1) {
+    const p = this.plane;
+    if (p && p.batted !== null && p.landedT !== undefined) { p.slide = dir * 150; p.landedT = 0; }
+  }
   rollBall(x: number, y: number, dir: 1 | -1, lo: number, hi: number) {
     this.ball = { x, y, vx: dir * 230, age: 0, rot: 0, lo, hi };
   }
@@ -268,8 +291,8 @@ export class Props {
   out(w: World, me: Me, extra: { flow: boolean }): PropOut[] {
     const o: PropOut[] = [];
     for (const m of this.motes) {
-      const fade = Math.min(1, m.age / 2.5, (m.life - m.age) / 2.5);
-      o.push({ kind: 'mote', x: m.x, y: m.y, a: fade * (0.5 + 0.5 * Math.sin(m.age * 2.1 + m.ph) ** 2), r: 0, s: 1.15 + 0.3 * m.z + 0.15 * Math.sin(m.age + m.ph) });
+      const fade = Math.min(1, m.age / 2.5, (m.life - m.age) / 2.5) * (1 - m.gone);
+      o.push({ kind: 'mote', x: m.x, y: m.y, a: fade * (0.5 + 0.5 * Math.sin(m.age * 2.1 + m.ph) ** 2) * (1 - 0.25 * m.vk) + 0.25 * m.vk * fade, r: 0, s: 1.15 + 0.3 * m.z + 0.15 * Math.sin(m.age + m.ph), v: m.vk > 0.6 ? 1 : 0 });
     }
     if (this.leaf) o.push({ kind: 'leaf', x: this.leaf.x, y: this.leaf.y, a: this.leaf.hit ? Math.max(0, 1 - Math.max(0, this.leaf.hit.t - 2.5)) : 1, r: this.leaf.rot, s: 1 });
     for (const f of this.flakes) {
@@ -281,7 +304,7 @@ export class Props {
       const open = bf.state === 'perch' ? (Math.sin(bf.t * 2.2) > 0.3 ? 1 : 0) : Math.sin(bf.t * 22) > 0 ? 1 : 0;
       o.push({ kind: 'butterfly', x: bf.x, y: bf.y, a: 1, r: bf.state === 'perch' ? 0 : -bf.side * 0.3, s: 1, v: open });
     }
-    if (this.plane) o.push({ kind: 'plane', x: this.plane.x, y: this.plane.y, a: this.plane.landedT ? Math.max(0, 1 - this.plane.landedT / 2.5) : 1, r: this.plane.rot, s: this.plane.vx < 0 ? -1 : 1 });
+    if (this.plane) o.push({ kind: 'plane', x: this.plane.x, y: this.plane.y, a: this.plane.landedT ? Math.max(0, 1 - Math.max(0, this.plane.landedT - 6.5) / 2.5) : 1, r: this.plane.rot, s: this.plane.vx < 0 ? -1 : 1 });
     if (this.ball) o.push({ kind: 'ball', x: this.ball.x, y: this.ball.y - 7, a: this.ball.age > 3 ? Math.max(0, 1 - (this.ball.age - 3) / 0.6) : 1, r: this.ball.rot, s: 1 });
     if (this.trophy) o.push({ kind: 'trophy', x: this.trophy.x, y: this.trophy.y, a: 1, r: 0, s: 1, v: this.trophy.kind });
     if (extra.flow && me.loafing) {

@@ -57,6 +57,8 @@ export interface World {
   flow?: boolean;
   /** the mouse button is down on something that is not her (a file or a text selection being dragged) */
   dragging?: boolean;
+  /** another display sits flush against this one's left / right side: she may walk off that edge onto it */
+  neighbors?: { left: boolean; right: boolean };
   /** it has been a few days since she last left a trophy */
   trophyOk?: boolean;
 }
@@ -68,6 +70,10 @@ export interface Input {
   ball?: Vec | null;
   /** the trophy on the floor was clicked */
   trophy?: boolean;
+  /** the host has moved her onto the next display; she steps in from this side (-1 left edge, 1 right edge) */
+  arrive?: 1 | -1;
+  /** the host could not move her to the next display */
+  crossFail?: boolean;
 }
 
 export type Pose =
@@ -95,6 +101,8 @@ export interface Frame {
   warm: number;
   /** y of the surface below her, for her shadow (equals pos.y when she is standing) */
   groundY: number;
+  /** -1 / 1 while she has walked off the left / right edge and waits for the host to move the overlay to the next display, else 0 */
+  cross: 0 | 1 | -1;
   /** radians, clockwise on screen: head tilt toward the pointer while she perches on a window */
   tilt: number;
   /** 0..1: how far she has dropped below the window's top edge, so only her ears and eyes show */

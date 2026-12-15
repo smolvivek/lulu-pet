@@ -37,6 +37,7 @@ function meow() {
 }
 
 let pending: Input = {};
+let crossBusy = false;   // she is off the edge and the overlay is being moved to the next display
 // A press only becomes a pick-up once the pointer has moved a few pixels, so a plain click never lifts her.
 let pressed: { x: number; y: number } | null = null;
 let dragging = false, justDragged = false;
@@ -70,6 +71,11 @@ function frame(now: number) {
   const world = (fake ?? tauri!).world();
   const f = lulu.step(world, pending, dt); pending = {}; last = f;
   if (f.meow) meow();
+  if (f.cross && tauri && !crossBusy) {
+    crossBusy = true;
+    const side = f.cross;
+    tauri.crossTo(side).then((ok) => { if (ok) pending.arrive = (side > 0 ? -1 : 1); else pending.crossFail = true; }, () => { pending.crossFail = true; }).finally(() => { crossBusy = false; });
+  }
   if (f.action === 'eyerest' && prevAction !== 'eyerest') tauri?.eyeRestShown();
   if (f.props.some((p) => p.kind === 'trophy') && !hadTrophy) tauri?.trophyShown();
   hadTrophy = f.props.some((p) => p.kind === 'trophy'); prevAction = f.action;
@@ -82,7 +88,7 @@ function frame(now: number) {
     ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.strokeStyle = 'rgba(60,70,90,0.5)'; ctx.lineWidth = 1;
     ctx.fillRect(w.x, w.y, w.w, w.h); ctx.strokeRect(w.x, w.y, w.w, w.h);
   }
-  drawSunbeam(ctx, clock, world.screen, f);
+  drawSunbeam(ctx, clock, world.screen, f, world.windows);
   drawRain(ctx, f, now / 1000, world.screen.h, world.screen.y);
   drawLulu(ctx, f, now / 1000, clock);
   drawProps(ctx, f, now / 1000);
