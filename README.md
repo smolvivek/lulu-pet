@@ -48,7 +48,7 @@ Download from **https://lulu-fm.vercel.app/desktop.html** (it picks the right fi
 **Windows**
 1. Download the `.msi` and double-click it.
 2. If SmartScreen warns, click **More info**, then **Run anyway**.
-3. Lulu starts and her icon sits in the system tray. On Windows she does not yet react to music or sit on windows.
+3. Lulu starts and her icon sits in the system tray. She updates herself from now on. On Windows she does not yet react to music or sit on windows.
 
 ## Controls
 
@@ -78,6 +78,7 @@ Made by [Vivek Mangipudi](https://vivekmangipudi.vercel.app/) for [Lulu-fm](http
 - `src/` is the canvas renderer and the two "worlds": a fake one for the browser and the real one for the app (`npm run dev`, then open http://localhost:1420/#debug; move the mouse, `m` toggles music, `h` toggles night).
 - `src-tauri/` is the Tauri 2 shell: a transparent, always-on-top, click-through overlay with a menu-bar icon.
 - `bash setup-mac.command` installs Xcode command line tools, Rust and npm packages. Then `npm run tauri dev` runs her on your desktop (the first build takes several minutes).
-- Releases: creating a release with a tag like `v0.1.2` makes `.github/workflows/release.yml` build the macOS (Apple Silicon and Intel) and Windows installers and attach them to it.
+- Releases: pushing a tag like `v2.0.1` makes `.github/workflows/release.yml` build the macOS (Apple Silicon and Intel) and Windows installers and attach them, with the signed update files and `latest.json`, to a draft release. Publishing the draft is what rolls the update out. Keep the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` the same, and higher than the last release.
+- Updates: from 2.0.0 on, Lulu checks that `latest.json` shortly after starting and every 6 hours, downloads a newer version quietly, and installs it once the person has been away for 5 minutes (or when they click the menu item). The update-signing private key is the `TAURI_SIGNING_PRIVATE_KEY` GitHub secret, with a copy at `~/.tauri/lulu-updater.key`. If it is lost, installed copies can never be updated again, so keep a backup.
 
 Not done yet: reacting to the genre of the music (planned, via Last.fm), music reactions and window perching on Windows, and per-direction art (facing left is a mirror, so her shoulder patch swaps sides).

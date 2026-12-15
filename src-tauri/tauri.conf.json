@@ -1,13 +1,58 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Lulu",
-  "version": "0.1.2",
+  "version": "2.0.0",
   "identifier": "fm.lulu.pet",
-  "build": { "frontendDist": "../dist", "devUrl": "http://localhost:1420", "beforeDevCommand": "npm run dev", "beforeBuildCommand": "npm run build" },
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
   "app": {
     "macOSPrivateApi": true,
-    "windows": [{ "label": "main", "title": "Lulu", "transparent": true, "decorations": false, "alwaysOnTop": true, "skipTaskbar": true, "resizable": false, "shadow": false, "maximized": true, "focus": false }],
-    "security": { "csp": null }
+    "windows": [
+      {
+        "label": "main",
+        "title": "Lulu",
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "maximized": true,
+        "focus": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
   },
-  "bundle": { "active": true, "targets": "all", "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.icns", "icons/icon.ico", "icons/icon.png"], "macOS": { "minimumSystemVersion": "12.0" } }
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk5NDY3RDM5NjExNzhGM0IKUldRN2p4ZGhPWDFHbWI2Vk5meGZUb2tLK2trY1hFZEQ3VTdXNmhTVFRNZ0JMU0pDaXk5NHEyQmIK",
+      "endpoints": [
+        "https://github.com/smolvivek/lulu-pet/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
 }

@@ -1,6 +1,7 @@
 mod native;
 mod sys;
 mod tv;
+mod update;
 
 #[cfg(target_os = "macos")]
 use tauri::ActivationPolicy;
@@ -70,6 +71,7 @@ fn toggle(app: &AppHandle) {
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![audio_playing, sys_info, mouse_down, battery, tv::tv_state, tv::tv_break])
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -111,7 +113,9 @@ fn main() {
                 &MenuItem::with_id(app, "focus:0", "Stop", true, None::<&str>)?,
             ])?;
             let eye_item = CheckMenuItem::with_id(app, "eye", "Eye-rest mirror (20-20-20)", true, true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&toggle_item, &yarn_item, &rain_item, &fly_item, &focus_menu, &eye_item, &times_menu, &login_item, &sep, &quit])?;
+            let update_item = MenuItem::with_id(app, "update", "Check for updates", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&toggle_item, &yarn_item, &rain_item, &fly_item, &focus_menu, &eye_item, &times_menu, &login_item, &update_item, &sep, &quit])?;
+            update::start(app.handle(), update_item.clone());
             // Only when the TV dashboard is on this computer.
             let buddy_item = CheckMenuItem::with_id(app, "tv_buddy", "Break buddy (suggest a break)", true, tv::buddy_on(app.handle()), None::<&str>)?;
             if tv::available() {
@@ -133,6 +137,7 @@ fn main() {
                 .on_menu_event(move |app, ev| match ev.id().as_ref() {
                     "quit" => app.exit(0),
                     "toggle" => toggle(app),
+                    "update" => update::clicked(app),
                     "laser" => { let _ = app.emit("lulu-laser", ()); }
                     "rain" => { let _ = app.emit("lulu-rain", rain_ref.is_checked().unwrap_or(false)); }
                     "fireflies" => { let _ = app.emit("lulu-fireflies", fly_ref.is_checked().unwrap_or(false)); }
