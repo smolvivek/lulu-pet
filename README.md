@@ -27,10 +27,11 @@
 Lulu is a companion, not an assistant. There is nothing to feed, nothing to tidy and nothing to answer. She lives on your screen like a cat on a windowsill.
 
 - **Lives on your screen.** She sits on the edge of your Dock and on the top edge of your windows. She sits, grooms, loafs, stretches, yawns, flicks her tail and wanders around, in no hurry.
-- **Listens to your music** (Mac). Play something in any app, such as Music, Spotify or a browser tab, and her ears turn and she sways along. She cannot tell which song it is, only that something is playing.
+- **Listens to your music** (Mac). Play something in any app, such as Music, Spotify or a browser tab, and her ears turn and she settles down to listen, lying or loafing quietly. She cannot tell which song it is, only that something is playing.
 - **Follows your work** (Mac). When you switch windows she may hop onto the new one and ride along if you drag it. She stays still while you type.
 - **Sleeps when you leave.** Step away for a minute (half a minute late at night) and she curls up. Come back and she wakes with a stretch and a yawn.
 - **Plays if you want.** Click her and she meows. Drag her up by the scruff and drop her. Double-click and she chases a ball. Leave the cursor alone for a while and she may stalk it and pounce.
+- **Notices small things.** Fireflies drift around her only while she is asleep with her eyes closed, and vanish the moment she wakes. A paper plane gliding past gets chased down and pawed. She walks about a lot, at any hour of the day.
 - **Follows you across displays.** With two or more screens side by side, she walks off the edge and steps in from the far side of the next one, when you've been working over there or when she fancies a stroll. Displays stacked above or below are skipped.
 - **Stays out of the way.** Clicks pass straight through her to your apps, except when you click Lulu herself. She hides when an app goes fullscreen and uses very little power.
 
@@ -64,7 +65,7 @@ Download from **https://lulu-fm.vercel.app/desktop.html** (it picks the right fi
 
 ## Privacy
 
-Lulu asks for no permissions and never connects to the internet. To behave naturally on a Mac she checks three things a few times a second or less: whether any sound is playing (`pmset`), how long since you last touched the keyboard or mouse, and where your windows are. She never reads window titles or contents and never records anything. The code that does this is in `src-tauri/src/sys.rs`.
+Lulu asks for no permissions. The only time she uses the internet is to check GitHub for a newer version of herself (about every 6 hours); nothing about you or your computer is sent. To behave naturally on a Mac she checks three things a few times a second or less: whether any sound is playing (`pmset`), how long since you last touched the keyboard or mouse, and where your windows are. She never reads window titles or contents and never records anything. The code that does this is in `src-tauri/src/sys.rs`.
 
 ## Credits
 
