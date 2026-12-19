@@ -3,13 +3,14 @@ import type { Frame, Input } from '../engine/types.ts';
 import { drawLulu } from './render.ts';
 import { drawSunbeam } from './atmosphere.ts';
 import { drawProps, drawRain } from './props-draw.ts';
+import { drawScene } from './scene.ts';
 import { makeFakeWorld } from './world-fake.ts';
 import { makeTauriWorld } from './world-tauri.ts';
 
 const canvas = document.getElementById('c') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d')!;
 const isTauri = '__TAURI_INTERNALS__' in window;
-if (!isTauri) document.body.classList.add('harness');
+if (!isTauri) document.body.classList.add('harness');   // no desktop to live on: she gets a room (see scene.ts)
 // Draw at the display's real pixel density so the sprites are crisp on Retina screens.
 const dpr = Math.min(2, window.devicePixelRatio || 1);
 function fit() {
@@ -20,9 +21,11 @@ addEventListener('resize', fit); fit();
 
 const lulu = new Lulu({ seed: Date.now() & 0xffff, spawnX: innerWidth * 0.3 });
 let last: Frame | null = null;
-const nearLulu = (x: number, y: number) => !!last && last.visible && Math.abs(x - last.pos.x) < 72 && y > last.pos.y - 115 && y < last.pos.y + 8;
+let slack = 0;   // a fingertip is less exact than a mouse pointer
+const nearLulu = (x: number, y: number) => !!last && last.visible && Math.abs(x - last.pos.x) < 72 + slack && y > last.pos.y - 115 - slack && y < last.pos.y + 8 + slack;
 const nearTrophy = (x: number, y: number) => { const t = last?.props.find((p) => p.kind === 'trophy'); return !!t && Math.abs(x - t.x) < 24 && y > t.y - 30 && y < t.y + 8; };
 const near = (x: number, y: number) => nearLulu(x, y) || nearTrophy(x, y);
+if (!isTauri) (window as unknown as { __lulu: () => Frame | null }).__lulu = () => last;   // read-only, for testing in a browser
 
 // Every src/audio/meow-*.{wav,ogg,mp3,m4a} is bundled; drop in more recordings and they just work.
 const meowUrls = Object.values(import.meta.glob('./audio/meow-*.{wav,ogg,mp3,m4a}', { eager: true, query: '?url', import: 'default' })) as string[];
@@ -42,19 +45,27 @@ let crossBusy = false;   // she is off the edge and the overlay is being moved t
 let pressed: { x: number; y: number } | null = null;
 let dragging = false, justDragged = false;
 const DRAG_PX = 6;
-canvas.addEventListener('mousedown', (e) => { justDragged = false; if (nearLulu(e.clientX, e.clientY)) pressed = { x: e.clientX, y: e.clientY }; });
-addEventListener('mousemove', (e) => {
+canvas.addEventListener('pointerdown', (e) => { slack = e.pointerType === 'mouse' ? 0 : 26; justDragged = false; if (nearLulu(e.clientX, e.clientY)) pressed = { x: e.clientX, y: e.clientY }; });
+addEventListener('pointermove', (e) => {
   if (pressed && !dragging && Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) > DRAG_PX) { dragging = true; justDragged = true; pending.pickUp = true; }
 });
 function release() { if (dragging) pending.drop = true; dragging = false; pressed = null; }
-addEventListener('mouseup', release);
+addEventListener('pointerup', release);
+addEventListener('pointercancel', release);
 addEventListener('blur', release);
 canvas.addEventListener('click', (e) => {
   if (justDragged) return;
   if (nearTrophy(e.clientX, e.clientY)) { pending.trophy = true; return; }
   if (nearLulu(e.clientX, e.clientY)) { pending.click = true; tauri?.clicked(); }
 });
-canvas.addEventListener('dblclick', (e) => { if (!justDragged) pending.ball = { x: e.clientX, y: 0 }; });
+// Double click or double tap tosses a ball (dblclick does not fire reliably on touch screens, so it is timed by hand).
+let lastTap = { t: 0, x: 0, y: 0 };
+canvas.addEventListener('click', (e) => {
+  if (justDragged) return;
+  const t = performance.now();
+  if (t - lastTap.t < 380 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 44) { pending.ball = { x: e.clientX, y: 0 }; lastTap.t = 0; }
+  else lastTap = { t, x: e.clientX, y: e.clientY };
+});
 
 const fake = isTauri ? null : makeFakeWorld(canvas);
 const tauri = isTauri ? await makeTauriWorld(canvas) : null;
@@ -84,6 +95,7 @@ function frame(now: number) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, innerWidth, innerHeight);
   const clock = world.clock ?? world.hour;
+  if (!isTauri) drawScene(ctx, clock, innerWidth, innerHeight, world.screen.y + world.screen.h);
   if (!isTauri) for (const w of world.windows) {   // browser harness only: show the fake windows she perches on
     ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.strokeStyle = 'rgba(60,70,90,0.5)'; ctx.lineWidth = 1;
     ctx.fillRect(w.x, w.y, w.w, w.h); ctx.strokeRect(w.x, w.y, w.w, w.h);

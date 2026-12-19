@@ -10,7 +10,8 @@ export function makeFakeWorld(canvas: HTMLCanvasElement) {
     drag: false, month: new Date().getMonth(), trophy: false, flow: false, windows: false, active: 1,
   };
   const now = () => performance.now() / 1000;
-  addEventListener('mousemove', (e) => { s.cursor = { x: e.clientX, y: e.clientY }; s.lastMove = s.lastAct = now(); });
+  // pointer events cover mouse, finger and pencil; she watches whichever is moving
+for (const ev of ['pointermove', 'pointerdown']) addEventListener(ev, (e) => { const p = e as PointerEvent; s.cursor = { x: p.clientX, y: p.clientY }; s.lastMove = s.lastAct = now(); });
   addEventListener('keydown', (e) => {
     s.lastAct = now();
     const k = e.key;
@@ -39,12 +40,13 @@ export function makeFakeWorld(canvas: HTMLCanvasElement) {
       const clock = s.fakeHour >= 0 ? s.fakeHour : d.getHours() + d.getMinutes() / 60;
       const hour = Math.floor(clock);
       const W = innerWidth, H = innerHeight;
+      const floorH = Math.max(64, Math.round(H * 0.12));   // the wooden floor strip at the bottom; she walks on its top edge
       const windows = s.windows ? [
         { id: 1, x: W * 0.08, y: H * 0.42, w: W * 0.5, h: H * 0.38 },
         { id: 2, x: W * 0.52, y: H * 0.3, w: W * 0.4, h: H * 0.4 },
       ] : [];
       return {
-        t, screen: { x: 0, y: 0, w: W, h: H }, windows, activeWindow: s.windows ? s.active : null, noGo: [],
+        t, screen: { x: 0, y: 0, w: W, h: H - floorH }, windows, activeWindow: s.windows ? s.active : null, noGo: [],
         cursor: s.cursor, cursorIdleSec: t - s.lastMove, userIdleSec: t - s.lastAct, typing: false, hour, clock,
         music: s.music ? 'playing' : 'stopped', trackChangedAt: 0, reduceMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
         presenting: false, fullscreenApp: false, watchingTv: s.tv, breakNudge: s.nudge,

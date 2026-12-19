@@ -42,7 +42,9 @@ Download from **https://lulu-fm.vercel.app/desktop.html** (it picks the right fi
 **Mac**
 1. Download the `.dmg` (Apple Silicon for M1 and newer, Intel for older Macs) and open it.
 2. Drag **Lulu** into **Applications**.
-3. In Applications, **right-click Lulu, choose Open**, then **Open** again. This is needed once, because the app is not signed by Apple yet.
+3. Open Lulu. macOS says it cannot verify the app, because it is not signed by Apple yet. That is expected, and you only do this once:
+   - **macOS 15 and newer:** click **Done**, open **System Settings → Privacy & Security**, scroll down to the line about Lulu, click **Open Anyway**, then confirm.
+   - **Older macOS:** right-click Lulu in Applications, choose **Open**, then **Open** again.
 4. If macOS says Lulu is "damaged", run `xattr -cr /Applications/Lulu.app` in Terminal, then open her again.
 5. She appears on your screen and a small cat icon appears in the menu bar. There is no Dock icon.
 
@@ -50,6 +52,18 @@ Download from **https://lulu-fm.vercel.app/desktop.html** (it picks the right fi
 1. Download the `.msi` and double-click it.
 2. If SmartScreen warns, click **More info**, then **Run anyway**.
 3. Lulu starts and her icon sits in the system tray. She updates herself from now on. On Windows she does not yet react to music or sit on windows.
+
+**iPad, iPhone and any other browser**
+
+The desktop app cannot run on iPadOS (Apple does not allow an app to float over other apps), so on a tablet or phone Lulu lives in a small room of her own, as a web app. Nothing to download and no account needed.
+
+1. Open **https://lulu-fm.vercel.app/cat/** in Safari.
+2. Tap the **Share** button, then **Add to Home Screen**, then **Add**.
+3. Open Lulu from your Home Screen. She runs full screen with no browser bars.
+
+Touch: tap her to hear a meow, drag to pick her up and put her down, double-tap anywhere to throw a ball. The wall colour follows your local time of day. She does not hear your music or see your other apps in this version. That is only possible on the Mac and Windows apps.
+
+For developers: `npm run build:web` writes the web app to `dist-web/` (relative paths, so it can be hosted in any folder). It is the same engine as the desktop app, with `src/world-fake.ts` standing in for the operating system and `src/scene.ts` drawing the room.
 
 ## Controls
 
